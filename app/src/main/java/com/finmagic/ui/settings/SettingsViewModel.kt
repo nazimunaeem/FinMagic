@@ -275,6 +275,23 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun reorderCashExpenseCategories(reordered: List<String>) {
+        val sanitized = sanitizeReorderedCategories(reordered)
+        viewModelScope.launch {
+            preferenceManager.setCashExpenseCategories(sanitized)
+        }
+    }
+
+    fun moveCashExpenseCategory(fromIndex: Int, toIndex: Int) {
+        viewModelScope.launch {
+            val current = preferenceManager.cashExpenseCategories.first()
+            val updated = moveCategoryInList(current, fromIndex, toIndex)
+            if (updated != current) {
+                preferenceManager.setCashExpenseCategories(updated)
+            }
+        }
+    }
+
     fun addCashIncomeCategory(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
@@ -305,6 +322,47 @@ class SettingsViewModel @Inject constructor(
             val current = preferenceManager.cashIncomeCategories.first().toMutableList()
             current.removeAll { it.equals(name, ignoreCase = true) }
             preferenceManager.setCashIncomeCategories(current)
+        }
+    }
+
+    fun reorderCashIncomeCategories(reordered: List<String>) {
+        val sanitized = sanitizeReorderedCategories(reordered)
+        viewModelScope.launch {
+            preferenceManager.setCashIncomeCategories(sanitized)
+        }
+    }
+
+    fun moveCashIncomeCategory(fromIndex: Int, toIndex: Int) {
+        viewModelScope.launch {
+            val current = preferenceManager.cashIncomeCategories.first()
+            val updated = moveCategoryInList(current, fromIndex, toIndex)
+            if (updated != current) {
+                preferenceManager.setCashIncomeCategories(updated)
+            }
+        }
+    }
+
+    companion object {
+        fun moveCategoryInList(list: List<String>, fromIndex: Int, toIndex: Int): List<String> {
+            if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) {
+                return list
+            }
+            return list.toMutableList().apply {
+                val moved = removeAt(fromIndex)
+                add(toIndex, moved)
+            }
+        }
+
+        fun sanitizeReorderedCategories(list: List<String>): List<String> {
+            val seen = HashSet<String>(list.size)
+            val result = ArrayList<String>(list.size)
+            for (item in list) {
+                val trimmed = item.trim()
+                if (trimmed.isNotEmpty() && seen.add(trimmed.lowercase(Locale.US))) {
+                    result.add(trimmed)
+                }
+            }
+            return result
         }
     }
 
