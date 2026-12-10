@@ -74,12 +74,11 @@ object MonthlyBalanceCalculator {
             liveSummaries
         } else {
             liveSummaries.map { summary ->
-                val txnsUpToEnd = txnsByAccount[summary.account.id].orEmpty()
-                    .filter { it.occurredAt <= selectedEndCutoff }
+                val allAcctTxns = txnsByAccount[summary.account.id].orEmpty()
                 val histBalance = if (summary.account.kind == Account.KIND_CASH) {
-                    AccountRepository.effectiveBalance(txnsUpToEnd)
+                    ChartsCalculator.computeCashBalanceAt(selectedEndCutoff, allAcctTxns)
                 } else {
-                    AccountRepository.computeAccountBalance(txnsUpToEnd)
+                    ChartsCalculator.computeNonCashAccountBalanceAt(selectedEndCutoff, summary.account, allAcctTxns)
                 }
                 summary.copy(
                     computedBalance = histBalance,
@@ -144,7 +143,13 @@ object MonthlyBalanceCalculator {
             orphanBills.filter { !it.isPaid && !it.isSuperseded }
                 .sumOf { max(0.0, it.totalDue - it.paidAmount) }
         } else {
-            orphanBills.filter { !it.isSuperseded && it.detectedAt <= selectedEndCutoff }
+            orphanBills
+                .filter { !it.isSuperseded && it.detectedAt <= selectedEndCutoff }
+                .groupBy { it.cardId to it.currency.ifBlank { "BDT" }.uppercase(java.util.Locale.US) }
+                .values
+                .mapNotNull { group ->
+                    group.maxWithOrNull(compareBy<BillWithCard>({ it.detectedAt }, { it.billId }))
+                }
                 .sumOf { bill ->
                     val paidAt = bill.paidAt
                     when {

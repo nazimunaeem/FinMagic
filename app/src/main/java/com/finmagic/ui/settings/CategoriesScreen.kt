@@ -282,6 +282,7 @@ private fun CategoryManagerSection(
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                orderedCats = latestCategories
                                                 draggingItem = cat
                                                 dragOffsetY = 0f
                                             },
@@ -299,22 +300,38 @@ private fun CategoryManagerSection(
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 dragOffsetY += dragAmount.y
-                                                val list = latestOrdered
-                                                val curIdx = list.indexOf(cat)
+                                                val working = latestOrdered.toMutableList()
+                                                var curIdx = working.indexOf(cat)
                                                 if (curIdx >= 0) {
-                                                    val rowHeight = (itemHeights[cat] ?: 120).toFloat()
-                                                    val stepPx = rowHeight + spacingPx
-                                                    if (dragOffsetY > stepPx * 0.52f && curIdx < list.lastIndex) {
-                                                        orderedCats = list.toMutableList().apply {
-                                                            add(curIdx + 1, removeAt(curIdx))
+                                                    var moved = false
+                                                    while (curIdx < working.lastIndex) {
+                                                        val neighborHeight = (itemHeights[working[curIdx + 1]] ?: itemHeights[cat] ?: 120).toFloat()
+                                                        val stepPx = neighborHeight + spacingPx
+                                                        if (dragOffsetY > stepPx * 0.52f) {
+                                                            working.add(curIdx + 1, working.removeAt(curIdx))
+                                                            curIdx++
+                                                            dragOffsetY -= stepPx
+                                                            moved = true
+                                                        } else {
+                                                            break
                                                         }
-                                                        dragOffsetY -= stepPx
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (dragOffsetY < -stepPx * 0.52f && curIdx > 0) {
-                                                        orderedCats = list.toMutableList().apply {
-                                                            add(curIdx - 1, removeAt(curIdx))
+                                                    }
+                                                    if (!moved) {
+                                                        while (curIdx > 0) {
+                                                            val neighborHeight = (itemHeights[working[curIdx - 1]] ?: itemHeights[cat] ?: 120).toFloat()
+                                                            val stepPx = neighborHeight + spacingPx
+                                                            if (dragOffsetY < -stepPx * 0.52f) {
+                                                                working.add(curIdx - 1, working.removeAt(curIdx))
+                                                                curIdx--
+                                                                dragOffsetY += stepPx
+                                                                moved = true
+                                                            } else {
+                                                                break
+                                                            }
                                                         }
-                                                        dragOffsetY += stepPx
+                                                    }
+                                                    if (moved) {
+                                                        orderedCats = working
                                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     }
                                                 }

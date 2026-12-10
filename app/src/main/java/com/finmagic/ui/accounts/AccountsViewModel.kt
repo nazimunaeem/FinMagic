@@ -110,7 +110,8 @@ class AccountsViewModel @Inject constructor(
         val income: List<CategoryTotal>,
         val archivedAccounts: List<Account>,
         val transactions: List<AccountTransactionWithAccount>,
-        val balanceTrails: Map<Long, AccountRepository.BalanceTrail>
+        val balanceTrails: Map<Long, AccountRepository.BalanceTrail>,
+        val allTxnsIncludingDirectSet: List<AccountTransaction>
     )
 
     private data class TypesAndCardsBundle(
@@ -133,7 +134,7 @@ class AccountsViewModel @Inject constructor(
                 allTxns.groupBy { it.accountId }.values.forEach { acctTxns ->
                     trails.putAll(AccountRepository.computeBalanceTrails(acctTxns))
                 }
-                transactions to trails
+                Triple(transactions, trails, allTxns)
             }
             val ledgerFlow = combine(
                 accountRepository.observeSummaries(ms, me),
@@ -141,8 +142,8 @@ class AccountsViewModel @Inject constructor(
                 accountRepository.observeMonthlyIncomeByCategory(ms, me),
                 accountRepository.observeArchived(),
                 txnsCombined
-            ) { summaries, expenses, income, archivedAccounts, (transactions, trails) ->
-                LedgerBundle(summaries, expenses, income, archivedAccounts, transactions, trails)
+            ) { summaries, expenses, income, archivedAccounts, (transactions, trails, allTxns) ->
+                LedgerBundle(summaries, expenses, income, archivedAccounts, transactions, trails, allTxns)
             }
             val cardsActivityFlow = combine(
                 billRepository.getAllBills(),
@@ -170,7 +171,22 @@ class AccountsViewModel @Inject constructor(
                 )
             }
             combine(ledgerFlow, metaFlow) { ledger, meta ->
-                val counted = ledger.summaries.filter { it.account.includeInTotal }
+                val selCal = Calendar.getInstance().apply { timeInMillis = ms }
+                val snapshot = MonthlyBalanceCalculator.compute(
+                    selectedYear = selCal.get(Calendar.YEAR),
+                    selectedMonth = selCal.get(Calendar.MONTH),
+                    monthStartMillis = ms,
+                    monthEndMillis = me,
+                    nowMillis = System.currentTimeMillis(),
+                    liveSummaries = ledger.summaries,
+                    allTxnsIncludingDirectSet = ledger.allTxnsIncludingDirectSet,
+                    allBills = meta.allBills,
+                    cards = meta.cards,
+                    cardTxns = meta.cardTxns,
+                    cardPayments = meta.cardPayments
+                )
+
+                val counted = snapshot.summaries.filter { it.account.includeInTotal }
                 val includedAccountIds = counted.map { it.account.id }.toSet()
                 val currentMonthIn = counted.sumOf { it.monthIn }
                 val currentMonthOut = counted.sumOf { it.monthOut }
@@ -195,46 +211,19 @@ class AccountsViewModel @Inject constructor(
                 val prevMonthOut = prevTransactions
                     .filter { it.direction == AccountTransaction.DIRECTION_OUT && it.transferId == null }
                     .sumOf { it.amount }
-                val lastMonthCarryAmount = prevMonthIn - prevMonthOut
-
-                val assetsTotal = counted.filter { !it.account.isLiability }.sumOf { it.displayBalance }
-                val accountLiabilitiesTotal = counted.filter { it.account.isLiability }.sumOf { kotlin.math.abs(it.displayBalance) }
-
-                val billsByCard = meta.allBills.groupBy { it.cardId }
-                val cardItems = meta.cards.map { card ->
-                    val cardBills = billsByCard[card.id].orEmpty()
-                    val unpaidBills = cardBills.filter { !it.isPaid && !it.isSuperseded }
-                    val unpaidBillAmount = unpaidBills.sumOf { maxOf(0.0, it.totalDue - it.paidAmount) }
-                    val outstanding = CardRepository.computeCardOutstanding(
-                        card = card,
-                        cardBills = cardBills,
-                        allCardTxns = meta.cardTxns,
-                        allPayments = meta.cardPayments
-                    )
-                    CardOutstandingItem(
-                        card = card,
-                        unpaidAmount = outstanding,
-                        unpaidBillCount = unpaidBills.size,
-                        unpaidBillAmount = unpaidBillAmount,
-                        currency = card.creditLimitCurrency.ifBlank { "BDT" }
-                    )
-                }.sortedByDescending { it.unpaidAmount }
-
-                val cardLiabilityTotal = cardItems.sumOf { it.unpaidAmount }
-                val netBalance = assetsTotal - accountLiabilitiesTotal - cardLiabilityTotal
 
                 AccountsUiState(
-                    summaries = ledger.summaries,
+                    summaries = snapshot.summaries,
                     monthIn = currentMonthIn,
                     monthOut = currentMonthOut,
                     prevMonthIn = prevMonthIn,
                     prevMonthOut = prevMonthOut,
-                    totalBalance = netBalance,
-                    assetsTotal = assetsTotal,
-                    accountLiabilitiesTotal = accountLiabilitiesTotal,
-                    cardLiabilityTotal = cardLiabilityTotal,
+                    totalBalance = snapshot.totalBalance,
+                    assetsTotal = snapshot.assetsTotal,
+                    accountLiabilitiesTotal = snapshot.accountLiabilitiesTotal,
+                    cardLiabilityTotal = snapshot.cardLiabilityTotal,
                     cardLiabilityCount = meta.cards.size,
-                    cardOutstandingItems = cardItems,
+                    cardOutstandingItems = snapshot.cardItems,
                     allAccountTypes = meta.allTypes,
                     customAccountTypes = meta.customTypes,
                     expensesByCategory = ledger.expenses.filter { it.total > 0.0 },
@@ -243,7 +232,7 @@ class AccountsViewModel @Inject constructor(
                     recentTransactions = ledger.transactions,
                     balanceTrails = ledger.balanceTrails,
                     includeLastMonthCarry = meta.includeLastMonthCarry,
-                    lastMonthCarryAmount = lastMonthCarryAmount,
+                    lastMonthCarryAmount = snapshot.carryAmount,
                     prevMonthShortLabel = prevMonthShortLabel
                 )
             }

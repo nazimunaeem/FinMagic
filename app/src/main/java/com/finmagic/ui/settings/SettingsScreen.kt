@@ -7,6 +7,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,7 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.CheckCircle
@@ -26,13 +27,19 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EventNote
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sms
@@ -130,8 +137,8 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             val quickStatusText = when {
                 !hasSmsPermission -> "Action required"
@@ -139,13 +146,14 @@ fun SettingsScreen(
                 else -> "Monitoring idle"
             }
             val summaryTone = if (hasSmsPermission) StatusSafe else MaterialTheme.colorScheme.error
+            val biometricLock by viewModel.biometricLockEnabled.collectAsStateWithLifecycle()
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
             ) {
-                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -168,7 +176,7 @@ fun SettingsScreen(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = null,
                             tint = summaryTone,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                     }
 
@@ -189,17 +197,27 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         StatusMiniTile(
-                            label = "Categories",
-                            value = "${cashExpenseCategories.size + cashIncomeCategories.size}",
-                            tint = MaterialTheme.colorScheme.primary,
+                            label = "Backup",
+                            value = if (persistentBackupEnabled) "Auto" else "Manual",
+                            tint = if (persistentBackupEnabled) StatusSafe else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusMiniTile(
+                            label = "Portal",
+                            value = if (webServerState.isRunning) "Live" else "Off",
+                            tint = if (webServerState.isRunning) StatusSafe else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
 
-            // Appearance: Light / Dark / System
-            SettingsGroup(title = "Appearance") {
+            // 1. General & Security
+            SettingsGroup(
+                title = "General & Security",
+                collapsible = true,
+                summary = "${themeMode.label}${if (biometricLock) " • Locked" else ""}"
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -207,11 +225,20 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Brightness6,
-                            contentDescription = "Theme",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = Icons.Default.Brightness6,
+                                    contentDescription = "Theme",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -243,10 +270,90 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+
+                SettingsItem(
+                    icon = Icons.Default.Fingerprint,
+                    title = "Biometric Lock",
+                    description = "Require fingerprint or face unlock before opening the app",
+                    onClick = { viewModel.setBiometricLockEnabled(!biometricLock) },
+                    trailing = {
+                        Switch(
+                            checked = biometricLock,
+                            onCheckedChange = { viewModel.setBiometricLockEnabled(it) },
+                            modifier = Modifier.testTag("biometric_lock_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = StatusSafe
+                            )
+                        )
+                    }
+                )
             }
 
-            // Group 1: Permissions & Scanning
-            SettingsGroup(title = "Permissions & Scanning") {
+            // 2. Accounts & Categories
+            SettingsGroup(
+                title = "Accounts & Categories",
+                collapsible = true,
+                summary = "${cashExpenseCategories.size + cashIncomeCategories.size} categories" +
+                    if (archivedAccountCount > 0) " • $archivedAccountCount archived" else ""
+            ) {
+                SettingsItem(
+                    icon = Icons.Filled.TrendingUp,
+                    title = "Include Last Month's Carry",
+                    description = if (includeLastMonthCarry) {
+                        "Yes • Carries previous month's ending net balance into summary"
+                    } else {
+                        "No • Shows only current month's In, Out, and Net"
+                    },
+                    onClick = { viewModel.setIncludeLastMonthCarry(!includeLastMonthCarry) },
+                    trailing = {
+                        Switch(
+                            checked = includeLastMonthCarry,
+                            onCheckedChange = { viewModel.setIncludeLastMonthCarry(it) },
+                            modifier = Modifier.testTag("include_last_month_carry_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = StatusSafe
+                            )
+                        )
+                    }
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+
+                SettingsItem(
+                    icon = Icons.Filled.Inventory2,
+                    title = "Archived Accounts",
+                    description = if (archivedAccountCount > 0) {
+                        "$archivedAccountCount archived account${if (archivedAccountCount == 1) "" else "s"} • Manage SMS, restore, or delete"
+                    } else {
+                        "Restore or permanently delete archived accounts"
+                    },
+                    onClick = onNavigateToArchivedAccounts,
+                    modifier = Modifier.testTag("settings_archived_accounts_item"),
+                    trailing = { Icon(Icons.Default.ChevronRight, contentDescription = null) }
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+
+                SettingsItem(
+                    icon = Icons.Filled.Label,
+                    title = "Categories & Nicknames",
+                    description = "Drag to reorder cash categories and set SMS display nicknames",
+                    onClick = onNavigateToCategories,
+                    modifier = Modifier.testTag("settings_categories_item"),
+                    trailing = { Icon(Icons.Default.ChevronRight, contentDescription = null) }
+                )
+            }
+
+            // 3. SMS & Recognition
+            SettingsGroup(
+                title = "SMS & Recognition",
+                collapsible = true,
+                summary = if (hasSmsPermission) "Active" else "Permission needed"
+            ) {
                 SettingsItem(
                     icon = Icons.Default.Sms,
                     title = "SMS Permission",
@@ -257,12 +364,12 @@ fun SettingsScreen(
                                 Text("Grant")
                             }
                         } else {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = StatusSafe)
+                            Icon(Icons.Default.CheckCircle, contentDescription = "Granted", tint = StatusSafe)
                         }
                     }
                 )
 
-                HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
 
                 SettingsItem(
                     icon = Icons.Default.Refresh,
@@ -271,16 +378,33 @@ fun SettingsScreen(
                     onClick = {
                         if (hasSmsPermission) viewModel.triggerRescan()
                         else permissionLauncher.launch(Manifest.permission.READ_SMS)
-                    }
+                    },
+                    modifier = Modifier.testTag("settings_rescan_sms_item")
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+
+                SettingsItem(
+                    icon = Icons.Default.Rule,
+                    title = "SMS Review & Teaching",
+                    description = "Teach unparsed SMS messages and manage learned rules",
+                    onClick = onNavigateToSmsReview,
+                    modifier = Modifier.testTag("settings_sms_review_item"),
+                    trailing = { Icon(Icons.Default.ChevronRight, contentDescription = null) }
                 )
             }
 
-            // Group 2: Notifications & Alerts
-            SettingsGroup(title = "Notifications & Alerts") {
+            // 4. Notifications & Alerts
+            SettingsGroup(
+                title = "Notifications & Alerts",
+                collapsible = true,
+                summary = if (notificationsEnabled) "Daily at $alertTime" else "Disabled"
+            ) {
                 SettingsItem(
                     icon = Icons.Default.Notifications,
                     title = "Due Date Notifications",
                     description = "Get alerts for upcoming bills",
+                    onClick = { viewModel.toggleNotifications(!notificationsEnabled) },
                     trailing = {
                         Switch(
                             checked = notificationsEnabled,
@@ -294,7 +418,7 @@ fun SettingsScreen(
                 )
 
                 if (notificationsEnabled) {
-                    HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+                    HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
 
                     var showTimePicker by remember { mutableStateOf(false) }
 
@@ -325,7 +449,7 @@ fun SettingsScreen(
                         )
                     }
 
-                    HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+                    HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
 
                     var showAlertRules by remember { mutableStateOf(false) }
                     SettingsItem(
@@ -345,12 +469,13 @@ fun SettingsScreen(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
 
                 SettingsItem(
-                    icon = Icons.Default.Notifications,
+                    icon = Icons.Default.NotificationsActive,
                     title = "Large Debit Alerts",
                     description = "Notify on account debits over ৳%,.0f".format(largeDebitThreshold),
+                    onClick = { viewModel.toggleLargeDebitAlerts(!largeDebitAlerts) },
                     trailing = {
                         Switch(
                             checked = largeDebitAlerts,
@@ -364,11 +489,11 @@ fun SettingsScreen(
                 )
 
                 if (largeDebitAlerts) {
-                    HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+                    HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
 
                     var showThresholdDialog by remember { mutableStateOf(false) }
                     SettingsItem(
-                        icon = Icons.Default.AccessTime,
+                        icon = Icons.Default.AttachMoney,
                         title = "Large Debit Threshold",
                         description = "Alert threshold amount for account debits",
                         onClick = { showThresholdDialog = true },
@@ -396,89 +521,12 @@ fun SettingsScreen(
                 }
             }
 
-            // Group: Accounts
-            SettingsGroup(title = "Accounts") {
-                SettingsItem(
-                    icon = Icons.Filled.TrendingUp,
-                    title = "Include Last Month's Carry",
-                    description = if (includeLastMonthCarry) {
-                        "Yes • Adds previous month's net carry-over to monthly summary"
-                    } else {
-                        "No • Shows only current month's In, Out, and Net"
-                    },
-                    onClick = { viewModel.setIncludeLastMonthCarry(!includeLastMonthCarry) },
-                    trailing = {
-                        Switch(
-                            checked = includeLastMonthCarry,
-                            onCheckedChange = { viewModel.setIncludeLastMonthCarry(it) },
-                            modifier = Modifier.testTag("include_last_month_carry_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                checkedTrackColor = StatusSafe
-                            )
-                        )
-                    }
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
-
-                SettingsItem(
-                    icon = Icons.Filled.Inventory2,
-                    title = "Archived Accounts",
-                    description = if (archivedAccountCount > 0) {
-                        "$archivedAccountCount archived account${if (archivedAccountCount == 1) "" else "s"} • Manage SMS, restore, or delete"
-                    } else {
-                        "No archived accounts • Restore or permanently delete archived accounts"
-                    },
-                    onClick = onNavigateToArchivedAccounts,
-                    modifier = Modifier.testTag("settings_archived_accounts_item"),
-                    trailing = { Icon(Icons.Default.ChevronRight, contentDescription = null) }
-                )
-            }
-
-            // Group: Categories
-            SettingsGroup(title = "Categories") {
-                SettingsItem(
-                    icon = Icons.Filled.Label,
-                    title = "Categories",
-                    description = "Manage cash-entry categories and display nicknames",
-                    onClick = onNavigateToCategories,
-                    trailing = { Icon(Icons.Default.ChevronRight, contentDescription = null) }
-                )
-            }
-
-            SettingsGroup(title = "Privacy & Security") {
-                val biometricLock by viewModel.biometricLockEnabled.collectAsStateWithLifecycle()
-                SettingsItem(
-                    icon = Icons.Default.CheckCircle,
-                    title = "Biometric Lock",
-                    description = "Require fingerprint or face unlock before opening the app",
-                    trailing = {
-                        Switch(
-                            checked = biometricLock,
-                            onCheckedChange = { viewModel.setBiometricLockEnabled(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                checkedTrackColor = StatusSafe
-                            )
-                        )
-                    }
-                )
-            }
-
-            // Group: SMS Recognition
-            SettingsGroup(title = "SMS Recognition") {
-                SettingsItem(
-                    icon = Icons.Default.Sms,
-                    title = "SMS Review",
-                    description = "Teach unparsed SMS and manage learned rules",
-                    onClick = onNavigateToSmsReview,
-                    trailing = { Icon(Icons.Default.ChevronRight, contentDescription = null) }
-                )
-            }
-
-            // Group: Backup & Restore (separate screen)
-            SettingsGroup(title = "Backup & Restore") {
+            // 5. Backup & Restore
+            SettingsGroup(
+                title = "Backup & Restore",
+                collapsible = true,
+                summary = if (persistentBackupEnabled) "Auto-sync on" else "Manual"
+            ) {
                 val backupNavDesc = remember(persistentBackupEnabled, lastBackupAt, lastBackupLabel) {
                     if (lastBackupAt > 0L) {
                         val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US)
@@ -500,8 +548,12 @@ fun SettingsScreen(
                 )
             }
 
-            // Group: Wi-Fi / Hotspot Web Portal
-            SettingsGroup(title = "Web Portal (Wi-Fi / Hotspot)") {
+            // 6. Web Portal (Wi-Fi / Hotspot)
+            SettingsGroup(
+                title = "Web Portal (Wi-Fi / Hotspot)",
+                collapsible = true,
+                summary = if (webServerState.isRunning) "Running :${webServerState.port}" else "Off"
+            ) {
                 SettingsItem(
                     icon = Icons.Default.Wifi,
                     title = "Enable Web Portal",
@@ -528,7 +580,7 @@ fun SettingsScreen(
                         text = webServerState.error!!,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(start = 56.dp, end = 16.dp, bottom = 10.dp)
+                        modifier = Modifier.padding(start = 68.dp, end = 16.dp, bottom = 10.dp)
                     )
                 }
 
@@ -555,7 +607,7 @@ fun SettingsScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
@@ -576,7 +628,7 @@ fun SettingsScreen(
                                                 clipboard.setText(AnnotatedString(url))
                                                 Toast.makeText(context, "Copied $url", Toast.LENGTH_SHORT).show()
                                             },
-                                            modifier = Modifier.size(40.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(Icons.Default.ContentCopy, contentDescription = "Copy URL", modifier = Modifier.size(18.dp))
                                         }
@@ -586,7 +638,7 @@ fun SettingsScreen(
                                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                                 }
                                             },
-                                            modifier = Modifier.size(40.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(Icons.Default.OpenInBrowser, contentDescription = "Open in Browser", modifier = Modifier.size(18.dp))
                                         }
@@ -605,7 +657,7 @@ fun SettingsScreen(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
 
                 var showPortDialog by remember { mutableStateOf(false) }
                 SettingsItem(
@@ -654,12 +706,13 @@ fun SettingsScreen(
                     )
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
 
                 SettingsItem(
-                    icon = Icons.Default.Refresh,
+                    icon = Icons.Default.PowerSettingsNew,
                     title = "Auto-Start Portal",
                     description = "Start Wi-Fi / Hotspot server automatically when app opens",
+                    onClick = { viewModel.setWebPortalAutoStart(!webPortalAutoStart) },
                     trailing = {
                         Switch(
                             checked = webPortalAutoStart,
@@ -673,12 +726,17 @@ fun SettingsScreen(
                 )
             }
 
-            // Group: App Updates (GitHub)
-            SettingsGroup(title = "App Updates (GitHub)") {
+            // 7. App Updates (GitHub)
+            SettingsGroup(
+                title = "App Updates (GitHub)",
+                collapsible = true,
+                summary = "v${viewModel.installedVersionName}"
+            ) {
                 SettingsItem(
                     icon = Icons.Default.SystemUpdate,
                     title = "Auto-Check Updates",
                     description = "Check nazimunaeem/FinMagic releases on startup",
+                    onClick = { viewModel.setAutoUpdateCheckEnabled(!autoUpdateEnabled) },
                     trailing = {
                         Switch(
                             checked = autoUpdateEnabled,
@@ -692,7 +750,7 @@ fun SettingsScreen(
                     }
                 )
 
-                HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
 
                 SettingsItem(
                     icon = Icons.Default.Refresh,
@@ -726,7 +784,7 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 56.dp, end = 16.dp, bottom = 12.dp),
+                            .padding(start = 68.dp, end = 16.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (release.releaseNotes.isNotBlank()) {
@@ -932,23 +990,68 @@ fun NotificationTimePickerDialog(
 fun SettingsGroup(
     title: String,
     modifier: Modifier = Modifier,
+    collapsible: Boolean = false,
+    initiallyExpanded: Boolean = true,
+    summary: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val headerTag = remember(title) {
+        "settings_group_${title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}"
+    }
     Column(modifier = modifier) {
-        Text(
-            text = title.uppercase(),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp
-        )
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (collapsible) {
+                        Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable { expanded = !expanded }
+                            .testTag(headerTag)
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(content = content)
+            Text(
+                text = title.uppercase(),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                modifier = Modifier.weight(1f)
+            )
+            if (collapsible) {
+                if (!expanded && !summary.isNullOrBlank()) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        AnimatedVisibility(visible = !collapsible || expanded) {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            ) {
+                Column(content = content)
+            }
         }
     }
 }

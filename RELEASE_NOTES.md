@@ -1,9 +1,12 @@
-## What's New
+## What's New in v2.0.2
 
+- **Accurate Monthly Carry-Over:** Carry amount now equals the previous month's exact ending net balance across all accounts, liabilities, and cards (with a Settings toggle to include/exclude it in monthly summaries)
+- **Marked Income Only in Charts & Stats:** Incoming transactions only count toward income statistics and category breakdowns when explicitly marked as income
+- **Reorderable Categories:** Long-press and drag Cash Entry expense and income categories directly in Settings
+- **Reorganized Settings:** Grouped into 7 collapsible Material 3 sections for cleaner navigation
 - Faster app launch & smoother SMS scanning (batched DB writes & off-main-thread UI state)
 - Fixed JSON backup/restore errors & Release R8 model parsing
-- New dedicated Archived Accounts screen (Accounts, My Accounts & Settings)
-- Long-press multi-select on accounts for batch Archive, Restore & Permanent Delete
+- New dedicated Archived Accounts screen and long-press multi-select batch actions
 
 ---
 

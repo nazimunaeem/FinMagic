@@ -99,7 +99,7 @@ data class BackupDatabasePayload(
 
 data class FinMagicBackup(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
-    val appVersion: String = "2.0.1",
+    val appVersion: String = "2.0.2",
     val createdAt: Long = System.currentTimeMillis(),
     val balancesSnapshot: BackupBalancesSnapshot = BackupBalancesSnapshot(),
     val database: BackupDatabasePayload = BackupDatabasePayload(),
@@ -668,7 +668,7 @@ class BackupManager @Inject constructor(
     private fun resolveAppVersion(): String {
         return runCatching {
             val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            pInfo.versionName ?: "2.0.1"
-        }.getOrDefault("2.0.1")
+            pInfo.versionName ?: "2.0.2"
+        }.getOrDefault("2.0.2")
     }
 }

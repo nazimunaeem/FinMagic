@@ -69,9 +69,9 @@ class GitHubUpdateChecker @Inject constructor(
     val installedVersionName: String by lazy {
         try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            info.versionName ?: "1.0.0"
+            info.versionName ?: "2.0.2"
         } catch (_: Exception) {
-            "1.0.0"
+            "2.0.2"
         }
     }
 
@@ -80,7 +80,7 @@ class GitHubUpdateChecker @Inject constructor(
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
         } catch (_: Exception) {
-            1L
+            2L
         }
     }
 

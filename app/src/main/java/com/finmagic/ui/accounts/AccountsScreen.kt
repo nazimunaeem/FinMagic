@@ -1155,13 +1155,14 @@ internal fun TotalBalanceHeader(
                 val netText = "Net $netPrefix${formatBdtAmount(net, forceCents = false)}"
                 val positiveCarry = hasCarry && lastMonthCarryAmount > 0.0
                 val negativeCarry = hasCarry && lastMonthCarryAmount < 0.0
+                val carrySuffix = if (prevMonthShortLabel.isNotBlank()) "($prevMonthShortLabel carry)" else "(carry)"
                 val inText = if (positiveCarry) {
-                    "↓ In ${formatBdtAmount(monthIn, forceCents = false)} + ${formatBdtAmount(lastMonthCarryAmount, forceCents = false)} (carry)"
+                    "↓ In ${formatBdtAmount(monthIn, forceCents = false)} + ${formatBdtAmount(lastMonthCarryAmount, forceCents = false)} $carrySuffix"
                 } else {
                     "↓ In ${formatBdtAmount(monthIn, forceCents = false)}"
                 }
                 val outText = if (negativeCarry) {
-                    "↑ Out ${formatBdtAmount(monthOut, forceCents = false)} + ${formatBdtAmount(-lastMonthCarryAmount, forceCents = false)} (carry)"
+                    "↑ Out ${formatBdtAmount(monthOut, forceCents = false)} + ${formatBdtAmount(-lastMonthCarryAmount, forceCents = false)} $carrySuffix"
                 } else {
                     "↑ Out ${formatBdtAmount(monthOut, forceCents = false)}"
                 }
