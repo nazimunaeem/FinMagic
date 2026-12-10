@@ -7,8 +7,8 @@ import com.finmagic.data.local.entity.BillWithCard
 import com.finmagic.data.local.entity.CardPayment
 import com.finmagic.data.local.entity.CardTransaction
 import com.finmagic.data.local.entity.CreditCard
-import com.finmagic.data.repository.AccountRepository
 import com.finmagic.data.repository.CardRepository
+import com.finmagic.data.sms.parsers.TxnCategory
 import com.finmagic.ui.charts.ChartsCalculator
 import java.util.Calendar
 import kotlin.math.abs
@@ -16,7 +16,10 @@ import kotlin.math.max
 
 data class MonthlyLedgerSnapshot(
     val summaries: List<AccountSummary>,
+    val monthIn: Double,
+    val monthOut: Double,
     val carryAmount: Double,
+    val monthNet: Double,
     val totalBalance: Double,
     val assetsTotal: Double,
     val accountLiabilitiesTotal: Double,
@@ -28,11 +31,46 @@ data class MonthlyLedgerSnapshot(
 /**
  * Pure calculator for the monthly Accounts / History header and per-account balances.
  *
- * Guarantees that for any month M, `carryAmount` equals month (M - 1)'s ending net balance
- * evaluated at `(monthStartMillis - 1L)` using the same point-in-time asset/liability math
- * as [ChartsCalculator.computeNetAssetAt].
+ * Guarantees that for any month M:
+ * - `carryAmount` equals month (M - 1)'s ending `monthNet` (`in - out + priorCarry`),
+ *   so positive carry adds to next month's `In`, negative carry adds `|carry|` to next month's `Out`,
+ *   and `monthNet(M)` feeds straight into `carryAmount(M + 1)`.
+ * - `totalBalance` (`assetsTotal - accountLiabilitiesTotal - cardLiabilityTotal`) reflects the
+ *   selected month's ending Net Worth consistently with [ChartsCalculator.computeNetAssetAt].
  */
 object MonthlyBalanceCalculator {
+
+    /**
+     * Computes the cumulative In/Out Net before [monthStartMillis] across counted accounts.
+     *
+     * By induction (`Net(k) = (In(k) - Out(k)) + Carry(k)` with `Carry(k+1) = Net(k)`),
+     * this equals month `(M - 1)`'s ending `Net`.
+     */
+    fun computeCashflowCarryBefore(
+        monthStartMillis: Long,
+        accounts: List<Account>,
+        allTxnsIncludingDirectSet: List<AccountTransaction>
+    ): Double {
+        val countedIds = accounts
+            .filter { !it.isArchived && it.includeInTotal }
+            .map { it.id }
+            .toSet()
+        if (countedIds.isEmpty()) return 0.0
+
+        var priorIn = 0.0
+        var priorOut = 0.0
+        for (txn in allTxnsIncludingDirectSet) {
+            if (txn.occurredAt >= monthStartMillis) continue
+            if (txn.accountId !in countedIds) continue
+            if (txn.category == TxnCategory.DIRECT_SET) continue
+            if (TxnCategory.countsAsIncome(txn.isExpenseOverride, txn.direction)) {
+                priorIn += txn.amount
+            } else if (txn.direction == AccountTransaction.DIRECTION_OUT && txn.transferId == null) {
+                priorOut += txn.amount
+            }
+        }
+        return priorIn - priorOut
+    }
 
     fun compute(
         selectedYear: Int,
@@ -55,18 +93,31 @@ object MonthlyBalanceCalculator {
         val accounts = liveSummaries.map { it.account }
         val txnsByAccount = allTxnsIncludingDirectSet.groupBy { it.accountId }
 
-        // Carry amount = exact net balance at the end of the previous month (23:59:59.999).
-        val prevMonthEndCutoff = monthStartMillis - 1L
-        val (carryAmount, _, _) = ChartsCalculator.computeNetAssetAt(
-            cutoffMillis = prevMonthEndCutoff,
+        val countedIds = accounts
+            .filter { !it.isArchived && it.includeInTotal }
+            .map { it.id }
+            .toSet()
+
+        // Carry amount = previous month's Net (in - out + prior carry).
+        val carryAmount = computeCashflowCarryBefore(
+            monthStartMillis = monthStartMillis,
             accounts = accounts,
-            txnsByAccount = txnsByAccount,
-            bills = allBills,
-            nowMillis = nowMillis,
-            cards = cards,
-            cardTxns = cardTxns,
-            cardPayments = cardPayments
+            allTxnsIncludingDirectSet = allTxnsIncludingDirectSet
         )
+
+        var monthIn = 0.0
+        var monthOut = 0.0
+        for (txn in allTxnsIncludingDirectSet) {
+            if (txn.occurredAt < monthStartMillis || txn.occurredAt >= monthEndMillis) continue
+            if (txn.accountId !in countedIds) continue
+            if (txn.category == TxnCategory.DIRECT_SET) continue
+            if (TxnCategory.countsAsIncome(txn.isExpenseOverride, txn.direction)) {
+                monthIn += txn.amount
+            } else if (txn.direction == AccountTransaction.DIRECTION_OUT && txn.transferId == null) {
+                monthOut += txn.amount
+            }
+        }
+        val monthNet = carryAmount + monthIn - monthOut
 
         val selectedEndCutoff = if (isCurrentOrFuture) Long.MAX_VALUE else (monthEndMillis - 1L)
 
@@ -168,7 +219,10 @@ object MonthlyBalanceCalculator {
 
         return MonthlyLedgerSnapshot(
             summaries = adjustedSummaries,
+            monthIn = monthIn,
+            monthOut = monthOut,
             carryAmount = carryAmount,
+            monthNet = monthNet,
             totalBalance = netBalance,
             assetsTotal = assetsTotal,
             accountLiabilitiesTotal = accountLiabilitiesTotal,

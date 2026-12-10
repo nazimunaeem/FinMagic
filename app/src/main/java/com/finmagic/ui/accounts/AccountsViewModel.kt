@@ -188,8 +188,8 @@ class AccountsViewModel @Inject constructor(
 
                 val counted = snapshot.summaries.filter { it.account.includeInTotal }
                 val includedAccountIds = counted.map { it.account.id }.toSet()
-                val currentMonthIn = counted.sumOf { it.monthIn }
-                val currentMonthOut = counted.sumOf { it.monthOut }
+                val currentMonthIn = snapshot.monthIn
+                val currentMonthOut = snapshot.monthOut
 
                 val prevCal = Calendar.getInstance().apply {
                     timeInMillis = ms

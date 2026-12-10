@@ -1,6 +1,6 @@
-## What's New in v2.0.2
+## What's New in v2.1.0
 
-- **Accurate Monthly Carry-Over:** Carry amount now equals the previous month's exact ending net balance across all accounts, liabilities, and cards (with a Settings toggle to include/exclude it in monthly summaries)
+- **Fixed Monthly In/Out/Net & Carry-Over Calculation:** Carry amount now strictly follows `In - Out = Net = Next Month Carry` (positive carry adds to next month's `In`; negative net adds `|carry|` to next month's `Out`)
 - **Marked Income Only in Charts & Stats:** Incoming transactions only count toward income statistics and category breakdowns when explicitly marked as income
 - **Reorderable Categories:** Long-press and drag Cash Entry expense and income categories directly in Settings
 - **Reorganized Settings:** Grouped into 7 collapsible Material 3 sections for cleaner navigation

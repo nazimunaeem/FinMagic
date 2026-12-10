@@ -1204,7 +1204,7 @@ internal fun TotalBalanceHeader(
                                     text = netText,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (net >= 0) StatusSafe else MaterialTheme.colorScheme.error,
+                                    color = if (net >= -0.005) StatusSafe else MaterialTheme.colorScheme.error,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
@@ -1240,7 +1240,7 @@ internal fun TotalBalanceHeader(
                                     text = netText,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (net >= 0) StatusSafe else MaterialTheme.colorScheme.error,
+                                    color = if (net >= -0.005) StatusSafe else MaterialTheme.colorScheme.error,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
@@ -1281,7 +1281,7 @@ internal fun TotalBalanceHeader(
                             text = netText,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (net >= 0) StatusSafe else MaterialTheme.colorScheme.error,
+                            color = if (net >= -0.005) StatusSafe else MaterialTheme.colorScheme.error,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,

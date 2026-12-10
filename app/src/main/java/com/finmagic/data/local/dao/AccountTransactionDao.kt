@@ -59,7 +59,7 @@ interface AccountTransactionDao {
     @Query("SELECT * FROM account_transactions WHERE accountId = :accountId ORDER BY occurredAt ASC, id ASC")
     fun observeByAccount(accountId: Long): Flow<List<AccountTransaction>>
 
-    @Query("SELECT * FROM account_transactions WHERE category != 'DirectSet' ORDER BY occurredAt DESC, id DESC")
+    @Query("SELECT * FROM account_transactions WHERE COALESCE(category, '') != 'DirectSet' ORDER BY occurredAt DESC, id DESC")
     fun observeAll(): Flow<List<AccountTransaction>>
 
     @Query("SELECT * FROM account_transactions ORDER BY occurredAt ASC, id ASC")
@@ -69,13 +69,13 @@ interface AccountTransactionDao {
         SELECT t.*, a.name AS accountName, a.kind AS accountKind
         FROM account_transactions t
         JOIN accounts a ON t.accountId = a.id
-        WHERE t.category != 'DirectSet'
+        WHERE COALESCE(t.category, '') != 'DirectSet'
         ORDER BY t.occurredAt DESC, t.id DESC
     """)
     fun observeAllWithAccount(): Flow<List<AccountTransactionWithAccount>>
 
 
-    @Query("SELECT * FROM account_transactions WHERE accountId = :accountId AND category != 'DirectSet' ORDER BY occurredAt DESC, id DESC")
+    @Query("SELECT * FROM account_transactions WHERE accountId = :accountId AND COALESCE(category, '') != 'DirectSet' ORDER BY occurredAt DESC, id DESC")
     suspend fun getByAccountOnce(accountId: Long): List<AccountTransaction>
 
     @Query("SELECT * FROM account_transactions WHERE accountId = :accountId ORDER BY occurredAt ASC, id ASC")
@@ -182,13 +182,13 @@ interface AccountTransactionDao {
                COALESCE((SELECT SUM(CASE WHEN direction = 'IN' AND isExpenseOverride = 1 THEN amount ELSE 0 END)
                 FROM account_transactions t
                 WHERE t.accountId = a.id AND t.occurredAt >= :monthStart AND t.occurredAt < :monthEnd
-                  AND t.category != 'DirectSet'), 0) AS monthIn,
+                  AND COALESCE(t.category, '') != 'DirectSet'), 0) AS monthIn,
                COALESCE((SELECT SUM(CASE WHEN direction = 'OUT' THEN amount ELSE 0 END)
                 FROM account_transactions t
                 WHERE t.accountId = a.id AND t.occurredAt >= :monthStart AND t.occurredAt < :monthEnd
-                  AND t.transferId IS NULL AND t.category != 'DirectSet'), 0) AS monthOut,
+                  AND t.transferId IS NULL AND COALESCE(t.category, '') != 'DirectSet'), 0) AS monthOut,
                COALESCE((SELECT MAX(occurredAt) FROM account_transactions t
-                WHERE t.accountId = a.id AND t.category != 'DirectSet'), 0) AS lastActivity
+                WHERE t.accountId = a.id AND COALESCE(t.category, '') != 'DirectSet'), 0) AS lastActivity
         FROM accounts a
         WHERE a.isArchived = 0
         ORDER BY lastActivity DESC, a.name
@@ -208,7 +208,7 @@ interface AccountTransactionDao {
           AND occurredAt < :monthEnd
           AND direction = 'OUT'
           AND transferId IS NULL
-          AND category != 'DirectSet'
+          AND COALESCE(category, '') != 'DirectSet'
         GROUP BY 
             CASE 
                 WHEN category LIKE 'Fund Transfer%' OR category LIKE 'Fund-Transfer%' THEN 'Fund Transfer'
@@ -230,7 +230,7 @@ interface AccountTransactionDao {
         WHERE occurredAt >= :monthStart
           AND occurredAt < :monthEnd
           AND direction = 'IN'
-          AND category != 'DirectSet'
+          AND COALESCE(category, '') != 'DirectSet'
           AND isExpenseOverride = 1
         GROUP BY 
             CASE 
