@@ -120,9 +120,7 @@ fun AccountsScreen(
 
     val pagerYear by viewModel.selectedYear.collectAsStateWithLifecycle()
     val pagerMonth by viewModel.selectedMonth.collectAsStateWithLifecycle()
-    val nowCal = remember { Calendar.getInstance() }
-    val nextEnabled = (pagerYear < nowCal.get(Calendar.YEAR)) ||
-        (pagerYear == nowCal.get(Calendar.YEAR) && pagerMonth < nowCal.get(Calendar.MONTH))
+    val nextEnabled = state.canStepNext
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -135,16 +133,9 @@ fun AccountsScreen(
         )
     }
 
-    val monthTxns = remember(state.recentTransactions, pagerYear, pagerMonth) {
-        val cal = Calendar.getInstance().apply {
-            set(pagerYear, pagerMonth, 1, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val start = cal.timeInMillis
-        cal.add(Calendar.MONTH, 1)
-        val end = cal.timeInMillis
+    val monthTxns = remember(state.recentTransactions, state.periodStartMillis, state.periodEndMillis) {
         state.recentTransactions
-            .filter { it.occurredAt >= start && it.occurredAt < end }
+            .filter { it.occurredAt >= state.periodStartMillis && it.occurredAt < state.periodEndMillis }
     }
     val monthCategories = remember(monthTxns) {
         monthTxns.mapNotNull { it.category }.filter { it.isNotBlank() }.distinct().sorted()
@@ -280,7 +271,8 @@ fun AccountsScreen(
                             month = pagerMonth,
                             onPrevious = viewModel::stepPreviousMonth,
                             onNext = viewModel::stepNextMonth,
-                            nextEnabled = nextEnabled
+                            nextEnabled = nextEnabled,
+                            cycleSpan = state.cycleSpanLabel
                         )
                     }
 
@@ -292,9 +284,7 @@ fun AccountsScreen(
                             monthLabel = headerMonthLabel,
                             assetsTotal = state.assetsTotal,
                             liabilitiesTotal = state.accountLiabilitiesTotal + state.cardLiabilityTotal,
-                            includeLastMonthCarry = state.includeLastMonthCarry,
-                            lastMonthCarryAmount = state.lastMonthCarryAmount,
-                            prevMonthShortLabel = state.prevMonthShortLabel
+                            cycleSpan = state.cycleSpanLabel
                         )
                     }
 
@@ -468,7 +458,8 @@ fun AccountsScreen(
                             month = pagerMonth,
                             onPrevious = viewModel::stepPreviousMonth,
                             onNext = viewModel::stepNextMonth,
-                            nextEnabled = nextEnabled
+                            nextEnabled = nextEnabled,
+                            cycleSpan = state.cycleSpanLabel
                         )
                     }
                     item {
@@ -479,9 +470,7 @@ fun AccountsScreen(
                             monthLabel = headerMonthLabel,
                             assetsTotal = state.assetsTotal,
                             liabilitiesTotal = state.accountLiabilitiesTotal + state.cardLiabilityTotal,
-                            includeLastMonthCarry = state.includeLastMonthCarry,
-                            lastMonthCarryAmount = state.lastMonthCarryAmount,
-                            prevMonthShortLabel = state.prevMonthShortLabel
+                            cycleSpan = state.cycleSpanLabel
                         )
                     }
 
@@ -711,14 +700,15 @@ fun AccountsScreen(
     }
 }
 
-/** Month pager for the History tab: ‹ MMMM yyyy ›, next disabled at the current month. */
+/** Month pager for the History tab: ‹ MMMM yyyy ›, next disabled at the current cycle. */
 @Composable
 fun MonthPager(
     year: Int,
     month: Int,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
-    nextEnabled: Boolean
+    nextEnabled: Boolean,
+    cycleSpan: String = ""
 ) {
     val label = SimpleDateFormat("MMMM yyyy", Locale.US).format(
         Calendar.getInstance().apply { set(year, month, 1) }.time
@@ -743,11 +733,20 @@ fun MonthPager(
             IconButton(onClick = onPrevious) {
                 Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "Previous month")
             }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (cycleSpan.isNotBlank()) {
+                    Text(
+                        text = cycleSpan,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             IconButton(onClick = onNext, enabled = nextEnabled) {
                 Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "Next month")
             }
@@ -1070,14 +1069,9 @@ internal fun TotalBalanceHeader(
     monthLabel: String,
     assetsTotal: Double = totalBalance,
     liabilitiesTotal: Double = 0.0,
-    includeLastMonthCarry: Boolean = false,
-    lastMonthCarryAmount: Double = 0.0,
-    prevMonthShortLabel: String = ""
+    cycleSpan: String = ""
 ) {
-    val hasCarry = includeLastMonthCarry && kotlin.math.abs(lastMonthCarryAmount) >= 0.01
-    val effectiveIn = monthIn + if (hasCarry && lastMonthCarryAmount > 0.0) lastMonthCarryAmount else 0.0
-    val effectiveOut = monthOut + if (hasCarry && lastMonthCarryAmount < 0.0) -lastMonthCarryAmount else 0.0
-    val net = effectiveIn - effectiveOut
+    val net = monthIn - monthOut
 
     Card(
         modifier = Modifier
@@ -1103,10 +1097,12 @@ internal fun TotalBalanceHeader(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = monthLabel,
+                    text = if (cycleSpan.isNotBlank()) "$monthLabel ($cycleSpan)" else monthLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -1153,142 +1149,48 @@ internal fun TotalBalanceHeader(
             ) {
                 val netPrefix = if (net < -0.005) "−" else ""
                 val netText = "Net $netPrefix${formatBdtAmount(net, forceCents = false)}"
-                val positiveCarry = hasCarry && lastMonthCarryAmount > 0.0
-                val negativeCarry = hasCarry && lastMonthCarryAmount < 0.0
-                val carrySuffix = if (prevMonthShortLabel.isNotBlank()) "($prevMonthShortLabel carry)" else "(carry)"
-                val inText = if (positiveCarry) {
-                    "↓ In ${formatBdtAmount(monthIn, forceCents = false)} + ${formatBdtAmount(lastMonthCarryAmount, forceCents = false)} $carrySuffix"
-                } else {
-                    "↓ In ${formatBdtAmount(monthIn, forceCents = false)}"
-                }
-                val outText = if (negativeCarry) {
-                    "↑ Out ${formatBdtAmount(monthOut, forceCents = false)} + ${formatBdtAmount(-lastMonthCarryAmount, forceCents = false)} $carrySuffix"
-                } else {
-                    "↑ Out ${formatBdtAmount(monthOut, forceCents = false)}"
-                }
+                val inText = "↓ In ${formatBdtAmount(monthIn, forceCents = false)}"
+                val outText = "↑ Out ${formatBdtAmount(monthOut, forceCents = false)}"
 
-                if (hasCarry) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        if (positiveCarry) {
-                            Text(
-                                text = inText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = StatusSafe,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("net_worth_carry_inline")
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = outText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.error,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = netText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (net >= -0.005) StatusSafe else MaterialTheme.colorScheme.error,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = outText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.error,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("net_worth_carry_inline")
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = inText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = StatusSafe,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = netText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (net >= -0.005) StatusSafe else MaterialTheme.colorScheme.error,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = inText,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = StatusSafe,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = outText,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = netText,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (net >= -0.005) StatusSafe else MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = inText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = StatusSafe,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = outText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = netText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (net >= -0.005) StatusSafe else MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }

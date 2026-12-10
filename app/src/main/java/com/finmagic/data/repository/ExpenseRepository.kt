@@ -1,5 +1,6 @@
 package com.finmagic.data.repository
 
+import com.finmagic.data.local.BillingCycle
 import com.finmagic.data.local.dao.AccountTransactionDao
 import com.finmagic.data.local.dao.CardTransactionDao
 import com.finmagic.data.local.entity.CardTransaction
@@ -88,19 +89,13 @@ class ExpenseRepository @Inject constructor(
         val total = items.sumOf { it.amount }
         val count = items.size
 
-        val daysInMonth = Calendar.getInstance().apply { timeInMillis = start }
-            .getActualMaximum(Calendar.DAY_OF_MONTH)
-        val nowCal = Calendar.getInstance()
-        val isCurrentMonth = run {
-            val c = nowCal.clone() as Calendar
-            c.set(Calendar.DAY_OF_MONTH, 1)
-            c.set(Calendar.HOUR_OF_DAY, 0)
-            c.set(Calendar.MINUTE, 0)
-            c.set(Calendar.SECOND, 0)
-            c.set(Calendar.MILLISECOND, 0)
-            start == c.timeInMillis
+        val daysInMonth = BillingCycle.daysCountBetween(start, end).coerceAtLeast(1)
+        val nowMillis = System.currentTimeMillis()
+        val daysElapsed = when {
+            nowMillis < start -> 0
+            nowMillis > end -> daysInMonth
+            else -> BillingCycle.daysCountBetween(start, nowMillis).coerceIn(1, daysInMonth)
         }
-        val daysElapsed = if (isCurrentMonth) nowCal.get(Calendar.DAY_OF_MONTH) else daysInMonth
 
         val categories = items
             .groupBy { it.category }

@@ -242,12 +242,11 @@ private fun MonthYearSelector(
     availableYears: List<Int>
 ) {
     var showPicker by remember { mutableStateOf(false) }
-    val nowCal = remember { Calendar.getInstance() }
-    val canStepNext = state.year < nowCal.get(Calendar.YEAR) ||
-        (state.year == nowCal.get(Calendar.YEAR) && state.month < nowCal.get(Calendar.MONTH) + 1)
+    val canStepNext = state.year < state.activeYear ||
+        (state.year == state.activeYear && state.month < state.activeMonth)
 
     Card(
-        modifier = Modifier.fillMaxWidth().height(52.dp),
+        modifier = Modifier.fillMaxWidth().height(if (state.cycleSpanLabel.isNotBlank()) 56.dp else 52.dp),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
@@ -262,12 +261,23 @@ private fun MonthYearSelector(
             IconButton(onClick = viewModel::stepPrevious) {
                 Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "Previous month")
             }
-            Text(
-                "${monthName(state.month)} ${state.year}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.clickable { showPicker = true }
-            )
+            ) {
+                Text(
+                    "${monthName(state.month)} ${state.year}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (state.cycleSpanLabel.isNotBlank()) {
+                    Text(
+                        state.cycleSpanLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             IconButton(onClick = viewModel::stepNext, enabled = canStepNext) {
                 Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "Next month")
             }
@@ -278,6 +288,8 @@ private fun MonthYearSelector(
         MonthYearPickerDialog(
             selectedYear = state.year,
             selectedMonth = state.month,
+            activeYear = state.activeYear,
+            activeMonth = state.activeMonth,
             minYear = availableYears.last(),
             maxYear = availableYears.first(),
             onPick = { year, month ->
@@ -289,21 +301,20 @@ private fun MonthYearSelector(
     }
 }
 
-/** Year stepper plus a 3x4 month grid; future months of the current year are disabled. */
+/** Year stepper plus a 3x4 month grid; future cycles beyond activeYear/activeMonth are disabled. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MonthYearPickerDialog(
     selectedYear: Int,
     selectedMonth: Int,
+    activeYear: Int,
+    activeMonth: Int,
     minYear: Int,
     maxYear: Int,
     onPick: (Int, Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     var viewYear by remember { mutableStateOf(selectedYear) }
-    val nowCal = Calendar.getInstance()
-    val thisYear = nowCal.get(Calendar.YEAR)
-    val thisMonth = nowCal.get(Calendar.MONTH) + 1
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -341,9 +352,10 @@ private fun MonthYearPickerDialog(
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         rowMonths.forEach { m ->
+                            val isFuture = viewYear > activeYear || (viewYear == activeYear && m > activeMonth)
                             FilterChip(
                                 selected = viewYear == selectedYear && m == selectedMonth,
-                                enabled = !(viewYear == thisYear && m > thisMonth),
+                                enabled = !isFuture,
                                 onClick = { onPick(viewYear, m) },
                                 label = { Text(monthShort(m)) }
                             )

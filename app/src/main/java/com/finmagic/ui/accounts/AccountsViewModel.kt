@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.finmagic.data.local.AccountTypeConfig
+import com.finmagic.data.local.BillingCycle
 import com.finmagic.data.local.PreferenceManager
 import com.finmagic.data.local.dao.AccountTransactionWithAccount
 import com.finmagic.data.local.dao.CardTransactionDao
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -68,9 +70,17 @@ data class AccountsUiState(
     val archivedAccounts: List<Account> = emptyList(),
     val recentTransactions: List<AccountTransactionWithAccount> = emptyList(),
     val balanceTrails: Map<Long, AccountRepository.BalanceTrail> = emptyMap(),
-    val includeLastMonthCarry: Boolean = true,
-    val lastMonthCarryAmount: Double = 0.0,
-    val prevMonthShortLabel: String = ""
+    val startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY,
+    val periodStartMillis: Long = BillingCycle.startOfMonth(
+        Calendar.getInstance().get(Calendar.YEAR),
+        Calendar.getInstance().get(Calendar.MONTH)
+    ),
+    val periodEndMillis: Long = BillingCycle.endOfMonthExclusive(
+        Calendar.getInstance().get(Calendar.YEAR),
+        Calendar.getInstance().get(Calendar.MONTH)
+    ),
+    val cycleSpanLabel: String = "",
+    val canStepNext: Boolean = false
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -87,9 +97,28 @@ class AccountsViewModel @Inject constructor(
     private val now = Calendar.getInstance()
     private val _selectedYear = MutableStateFlow(now.get(Calendar.YEAR))
     private val _selectedMonth = MutableStateFlow(now.get(Calendar.MONTH))
+    private val _startOfMonthDay = MutableStateFlow(BillingCycle.DEFAULT_START_DAY)
 
     val selectedYear: StateFlow<Int> = _selectedYear.asStateFlow()
     val selectedMonth: StateFlow<Int> = _selectedMonth.asStateFlow()
+
+    private var appliedStartDay: Int? = null
+
+    init {
+        viewModelScope.launch {
+            preferenceManager.startOfMonthDay
+                .distinctUntilChanged()
+                .collect { day ->
+                    _startOfMonthDay.value = day
+                    if (appliedStartDay != day) {
+                        appliedStartDay = day
+                        val (activeY, activeM) = BillingCycle.monthForTimestamp(System.currentTimeMillis(), day)
+                        _selectedYear.value = activeY
+                        _selectedMonth.value = activeM
+                    }
+                }
+        }
+    }
 
     val cashExpenseCategories: StateFlow<List<String>> = preferenceManager.cashExpenseCategories
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -97,11 +126,23 @@ class AccountsViewModel @Inject constructor(
     val cashIncomeCategories: StateFlow<List<String>> = preferenceManager.cashIncomeCategories
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val monthRange: Flow<Pair<Long, Long>> =
-        combine(_selectedYear, _selectedMonth) { year, month ->
-            val start = startOfMonthMillis(year, month)
-            val end = endOfMonthMillis(year, month)
-            start to end
+    private data class MonthWindow(
+        val year: Int,
+        val month: Int,
+        val startDay: Int,
+        val startMillis: Long,
+        val endMillis: Long
+    )
+
+    private val monthRange: Flow<MonthWindow> =
+        combine(_selectedYear, _selectedMonth, _startOfMonthDay) { year, month, startDay ->
+            MonthWindow(
+                year = year,
+                month = month,
+                startDay = startDay,
+                startMillis = BillingCycle.startOfMonth(year, month, startDay),
+                endMillis = BillingCycle.endOfMonthExclusive(year, month, startDay)
+            )
         }
 
     private data class LedgerBundle(
@@ -120,12 +161,13 @@ class AccountsViewModel @Inject constructor(
         val allBills: List<BillWithCard>,
         val cards: List<CreditCard>,
         val cardTxns: List<CardTransaction>,
-        val cardPayments: List<CardPayment>,
-        val includeLastMonthCarry: Boolean
+        val cardPayments: List<CardPayment>
     )
 
     val uiState: StateFlow<AccountsUiState> =
-        monthRange.flatMapLatest { (ms, me) ->
+        monthRange.flatMapLatest { window ->
+            val ms = window.startMillis
+            val me = window.endMillis
             val txnsCombined = combine(
                 accountRepository.observeAllTransactionsWithAccount(),
                 accountRepository.observeAllTransactionsIncludingDirectSet()
@@ -156,9 +198,8 @@ class AccountsViewModel @Inject constructor(
             val metaFlow = combine(
                 preferenceManager.allAccountTypes,
                 preferenceManager.customAccountTypes,
-                cardsActivityFlow,
-                preferenceManager.includeLastMonthCarry
-            ) { allTypes, customTypes, cardData, includeCarry ->
+                cardsActivityFlow
+            ) { allTypes, customTypes, cardData ->
                 @Suppress("UNCHECKED_CAST")
                 TypesAndCardsBundle(
                     allTypes = allTypes,
@@ -166,18 +207,17 @@ class AccountsViewModel @Inject constructor(
                     allBills = cardData[0] as List<BillWithCard>,
                     cards = cardData[1] as List<CreditCard>,
                     cardTxns = cardData[2] as List<CardTransaction>,
-                    cardPayments = cardData[3] as List<CardPayment>,
-                    includeLastMonthCarry = includeCarry
+                    cardPayments = cardData[3] as List<CardPayment>
                 )
             }
             combine(ledgerFlow, metaFlow) { ledger, meta ->
-                val selCal = Calendar.getInstance().apply { timeInMillis = ms }
+                val nowMillis = System.currentTimeMillis()
                 val snapshot = MonthlyBalanceCalculator.compute(
-                    selectedYear = selCal.get(Calendar.YEAR),
-                    selectedMonth = selCal.get(Calendar.MONTH),
+                    selectedYear = window.year,
+                    selectedMonth = window.month,
                     monthStartMillis = ms,
                     monthEndMillis = me,
-                    nowMillis = System.currentTimeMillis(),
+                    nowMillis = nowMillis,
                     liveSummaries = ledger.summaries,
                     allTxnsIncludingDirectSet = ledger.allTxnsIncludingDirectSet,
                     allBills = meta.allBills,
@@ -188,17 +228,10 @@ class AccountsViewModel @Inject constructor(
 
                 val counted = snapshot.summaries.filter { it.account.includeInTotal }
                 val includedAccountIds = counted.map { it.account.id }.toSet()
-                val currentMonthIn = snapshot.monthIn
-                val currentMonthOut = snapshot.monthOut
 
-                val prevCal = Calendar.getInstance().apply {
-                    timeInMillis = ms
-                    add(Calendar.MONTH, -1)
-                }
-                val prevStart = startOfMonthMillis(prevCal.get(Calendar.YEAR), prevCal.get(Calendar.MONTH))
+                val (prevY, prevM) = BillingCycle.stepMonth(window.year, window.month, -1)
+                val prevStart = BillingCycle.startOfMonth(prevY, prevM, window.startDay)
                 val prevEnd = ms
-                val prevMonthShortLabel = java.text.SimpleDateFormat("MMM", java.util.Locale.US)
-                    .format(prevCal.time)
 
                 val prevTransactions = ledger.transactions.filter {
                     it.occurredAt >= prevStart &&
@@ -212,10 +245,13 @@ class AccountsViewModel @Inject constructor(
                     .filter { it.direction == AccountTransaction.DIRECTION_OUT && it.transferId == null }
                     .sumOf { it.amount }
 
+                val (curBillingY, curBillingM) = BillingCycle.monthForTimestamp(nowMillis, window.startDay)
+                val canStepNext = BillingCycle.isBefore(window.year, window.month, curBillingY, curBillingM)
+
                 AccountsUiState(
                     summaries = snapshot.summaries,
-                    monthIn = currentMonthIn,
-                    monthOut = currentMonthOut,
+                    monthIn = snapshot.monthIn,
+                    monthOut = snapshot.monthOut,
                     prevMonthIn = prevMonthIn,
                     prevMonthOut = prevMonthOut,
                     totalBalance = snapshot.totalBalance,
@@ -231,9 +267,11 @@ class AccountsViewModel @Inject constructor(
                     archivedAccounts = ledger.archivedAccounts,
                     recentTransactions = ledger.transactions,
                     balanceTrails = ledger.balanceTrails,
-                    includeLastMonthCarry = meta.includeLastMonthCarry,
-                    lastMonthCarryAmount = snapshot.carryAmount,
-                    prevMonthShortLabel = prevMonthShortLabel
+                    startOfMonthDay = window.startDay,
+                    periodStartMillis = ms,
+                    periodEndMillis = me,
+                    cycleSpanLabel = BillingCycle.formatCycleSpan(window.year, window.month, window.startDay),
+                    canStepNext = canStepNext
                 )
             }
                 .conflate()
@@ -247,26 +285,14 @@ class AccountsViewModel @Inject constructor(
     }
 
     fun stepPreviousMonth() {
-        var m = _selectedMonth.value - 1
-        var y = _selectedYear.value
-        if (m < 0) {
-            m = 11
-            y -= 1
-        }
+        val (y, m) = BillingCycle.stepMonth(_selectedYear.value, _selectedMonth.value, -1)
         setSelectedMonth(y, m)
     }
 
     fun stepNextMonth() {
-        val cur = Calendar.getInstance()
-        val curY = cur.get(Calendar.YEAR)
-        val curM = cur.get(Calendar.MONTH)
-        var m = _selectedMonth.value + 1
-        var y = _selectedYear.value
-        if (m > 11) {
-            m = 0
-            y += 1
-        }
-        if (y > curY || (y == curY && m > curM)) return
+        val (curY, curM) = BillingCycle.monthForTimestamp(System.currentTimeMillis(), _startOfMonthDay.value)
+        val (y, m) = BillingCycle.stepMonth(_selectedYear.value, _selectedMonth.value, +1)
+        if (!BillingCycle.isSameOrBefore(y, m, curY, curM)) return
         setSelectedMonth(y, m)
     }
 
@@ -433,27 +459,4 @@ class AccountsViewModel @Inject constructor(
     fun setCashBalanceDirect(targetBalance: Double) {
         viewModelScope.launch { accountRepository.setCashBalanceDirect(targetBalance) }
     }
-
-    private fun startOfMonthMillis(year: Int, month: Int): Long =
-        Calendar.getInstance().apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month)
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-
-    private fun endOfMonthMillis(year: Int, month: Int): Long =
-        Calendar.getInstance().apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month)
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            add(Calendar.MONTH, 1)
-        }.timeInMillis
 }

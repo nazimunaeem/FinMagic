@@ -1,6 +1,7 @@
 package com.finmagic.ui.charts
 
 import com.finmagic.data.local.AccountTypeConfig
+import com.finmagic.data.local.BillingCycle
 import com.finmagic.data.local.entity.Account
 import com.finmagic.data.local.entity.AccountTransaction
 import com.finmagic.data.local.entity.BillWithCard
@@ -81,24 +82,17 @@ object ChartsCalculator {
             set(Calendar.MILLISECOND, 999)
         }.timeInMillis
 
-    fun startOfMonth(year: Int, month: Int): Long =
-        Calendar.getInstance().apply {
-            set(year, month, 1, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+    fun startOfMonth(year: Int, month: Int, startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY): Long =
+        BillingCycle.startOfMonth(year, month, startOfMonthDay)
 
-    fun endOfMonth(year: Int, month: Int): Long {
-        val cal = Calendar.getInstance().apply {
-            set(year, month, 1, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-            add(Calendar.MONTH, 1)
-        }
-        return cal.timeInMillis - 1L
-    }
+    fun endOfMonth(year: Int, month: Int, startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY): Long =
+        BillingCycle.endOfMonthInclusive(year, month, startOfMonthDay)
 
-    fun startOfYear(year: Int): Long = startOfMonth(year, Calendar.JANUARY)
+    fun startOfYear(year: Int, startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY): Long =
+        BillingCycle.startOfYear(year, startOfMonthDay)
 
-    fun endOfYear(year: Int): Long = endOfMonth(year, Calendar.DECEMBER)
+    fun endOfYear(year: Int, startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY): Long =
+        BillingCycle.endOfYearInclusive(year, startOfMonthDay)
 
     fun computeNetAssetAt(
         cutoffMillis: Long,
@@ -285,35 +279,29 @@ object ChartsCalculator {
         nowMillis: Long = System.currentTimeMillis(),
         cards: List<CreditCard> = emptyList(),
         cardTxns: List<CardTransaction> = emptyList(),
-        cardPayments: List<CardPayment> = emptyList()
+        cardPayments: List<CardPayment> = emptyList(),
+        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
     ): List<NetAssetPoint> {
-        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val curYear = nowCal.get(Calendar.YEAR)
-        val curMonth = nowCal.get(Calendar.MONTH)
-        val curDay = nowCal.get(Calendar.DAY_OF_MONTH)
+        val buckets = BillingCycle.daysInMonth(
+            year = year,
+            month = month,
+            startDay = startOfMonthDay,
+            upToInclusiveMillis = nowMillis
+        )
+        if (buckets.isEmpty()) return emptyList()
 
-        val monthCal = Calendar.getInstance().apply { set(year, month, 1) }
-        val maxDays = monthCal.getActualMaximum(Calendar.DAY_OF_MONTH)
-        val lastDay = when {
-            year > curYear || (year == curYear && month > curMonth) -> 0
-            year == curYear && month == curMonth -> curDay
-            else -> maxDays
-        }
-        if (lastDay <= 0) return emptyList()
-
-        return (1..lastDay).map { day ->
-            val cutoff = if (year == curYear && month == curMonth && day == curDay) {
+        return buckets.map { bucket ->
+            val cutoff = if (nowMillis in bucket.dayStartMillis..bucket.dayEndMillis) {
                 nowMillis
             } else {
-                endOfDay(year, month, day)
+                bucket.dayEndMillis
             }
             val (net, assets, liabilities) = computeNetAssetAt(
                 cutoff, accounts, txnsByAccount, bills, nowMillis, cards, cardTxns, cardPayments
             )
-            val date = Calendar.getInstance().apply { set(year, month, day) }.time
             NetAssetPoint(
-                label = day.toString(),
-                fullLabel = dayMonthFmt.format(date),
+                label = bucket.shortLabel,
+                fullLabel = bucket.fullLabel,
                 netAsset = net,
                 assets = assets,
                 liabilities = liabilities,
@@ -330,11 +318,10 @@ object ChartsCalculator {
         nowMillis: Long = System.currentTimeMillis(),
         cards: List<CreditCard> = emptyList(),
         cardTxns: List<CardTransaction> = emptyList(),
-        cardPayments: List<CardPayment> = emptyList()
+        cardPayments: List<CardPayment> = emptyList(),
+        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
     ): List<NetAssetPoint> {
-        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val curYear = nowCal.get(Calendar.YEAR)
-        val curMonth = nowCal.get(Calendar.MONTH)
+        val (curYear, curMonth) = BillingCycle.monthForTimestamp(nowMillis, startOfMonthDay)
 
         val lastMonth = when {
             year > curYear -> -1
@@ -344,7 +331,7 @@ object ChartsCalculator {
         if (lastMonth < 0) return emptyList()
 
         return (0..lastMonth).map { m ->
-            val cutoff = if (year == curYear && m == curMonth) nowMillis else endOfMonth(year, m)
+            val cutoff = if (year == curYear && m == curMonth) nowMillis else endOfMonth(year, m, startOfMonthDay)
             val (net, assets, liabilities) = computeNetAssetAt(
                 cutoff, accounts, txnsByAccount, bills, nowMillis, cards, cardTxns, cardPayments
             )
@@ -367,21 +354,21 @@ object ChartsCalculator {
         nowMillis: Long = System.currentTimeMillis(),
         cards: List<CreditCard> = emptyList(),
         cardTxns: List<CardTransaction> = emptyList(),
-        cardPayments: List<CardPayment> = emptyList()
+        cardPayments: List<CardPayment> = emptyList(),
+        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
     ): List<NetAssetPoint> {
-        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val curYear = nowCal.get(Calendar.YEAR)
+        val (curYear, _) = BillingCycle.monthForTimestamp(nowMillis, startOfMonthDay)
 
         val earliestMillis = listOfNotNull(
             txnsByAccount.values.flatten().minOfOrNull { it.occurredAt },
             cardTxns.minOfOrNull { it.occurredAt },
             bills.minOfOrNull { it.detectedAt }
         ).minOrNull() ?: nowMillis
-        val firstYear = Calendar.getInstance().apply { timeInMillis = earliestMillis }.get(Calendar.YEAR)
+        val firstYear = BillingCycle.monthForTimestamp(earliestMillis, startOfMonthDay).first
             .coerceAtMost(curYear)
 
         return (firstYear..curYear).map { y ->
-            val cutoff = if (y == curYear) nowMillis else endOfYear(y)
+            val cutoff = if (y == curYear) nowMillis else endOfYear(y, startOfMonthDay)
             val (net, assets, liabilities) = computeNetAssetAt(
                 cutoff, accounts, txnsByAccount, bills, nowMillis, cards, cardTxns, cardPayments
             )
@@ -403,31 +390,31 @@ object ChartsCalculator {
         accounts: List<Account>,
         allAccountTxns: List<AccountTransaction>,
         allCardTxns: List<CardTransaction>,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
     ): List<CashflowPoint> {
         val countedIds = accounts.filter { !it.isArchived && it.includeInTotal }.map { it.id }.toSet()
-        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val curYear = nowCal.get(Calendar.YEAR)
-        val curMonth = nowCal.get(Calendar.MONTH)
-        val curDay = nowCal.get(Calendar.DAY_OF_MONTH)
+        val (curYear, curMonth) = BillingCycle.monthForTimestamp(nowMillis, startOfMonthDay)
 
         return when (granularity) {
             ChartGranularity.DAILY -> {
-                val maxDays = Calendar.getInstance().apply { set(year, month, 1) }
-                    .getActualMaximum(Calendar.DAY_OF_MONTH)
-                val lastDay = when {
-                    year > curYear || (year == curYear && month > curMonth) -> 0
-                    year == curYear && month == curMonth -> curDay
-                    else -> maxDays
-                }
-                (1..lastDay).map { day ->
-                    val s = startOfDay(year, month, day)
-                    val e = endOfDay(year, month, day)
-                    val (inc, exp) = computeCashflowTotals(s, e, countedIds, allAccountTxns, allCardTxns)
-                    val d = Calendar.getInstance().apply { set(year, month, day) }.time
+                val buckets = BillingCycle.daysInMonth(
+                    year = year,
+                    month = month,
+                    startDay = startOfMonthDay,
+                    upToInclusiveMillis = nowMillis
+                )
+                buckets.map { bucket ->
+                    val (inc, exp) = computeCashflowTotals(
+                        bucket.dayStartMillis,
+                        bucket.dayEndMillis,
+                        countedIds,
+                        allAccountTxns,
+                        allCardTxns
+                    )
                     CashflowPoint(
-                        label = day.toString(),
-                        fullLabel = dayMonthFmt.format(d),
+                        label = bucket.shortLabel,
+                        fullLabel = bucket.fullLabel,
                         income = inc,
                         expense = exp
                     )
@@ -440,8 +427,8 @@ object ChartsCalculator {
                     else -> Calendar.DECEMBER
                 }
                 (0..lastMonth).map { m ->
-                    val s = startOfMonth(year, m)
-                    val e = endOfMonth(year, m)
+                    val s = startOfMonth(year, m, startOfMonthDay)
+                    val e = endOfMonth(year, m, startOfMonthDay)
                     val (inc, exp) = computeCashflowTotals(s, e, countedIds, allAccountTxns, allCardTxns)
                     val d = Calendar.getInstance().apply { set(year, m, 1) }.time
                     CashflowPoint(
@@ -457,11 +444,11 @@ object ChartsCalculator {
                     allAccountTxns.minOfOrNull { it.occurredAt },
                     allCardTxns.minOfOrNull { it.occurredAt }
                 ).minOrNull() ?: nowMillis
-                val firstYear = Calendar.getInstance().apply { timeInMillis = earliestMillis }
-                    .get(Calendar.YEAR).coerceAtMost(curYear)
+                val firstYear = BillingCycle.monthForTimestamp(earliestMillis, startOfMonthDay).first
+                    .coerceAtMost(curYear)
                 (firstYear..curYear).map { y ->
-                    val s = startOfYear(y)
-                    val e = endOfYear(y)
+                    val s = startOfYear(y, startOfMonthDay)
+                    val e = endOfYear(y, startOfMonthDay)
                     val (inc, exp) = computeCashflowTotals(s, e, countedIds, allAccountTxns, allCardTxns)
                     CashflowPoint(
                         label = y.toString(),
@@ -643,14 +630,13 @@ object ChartsCalculator {
         allCardTxns: List<CardTransaction>,
         nowMillis: Long = System.currentTimeMillis(),
         cards: List<CreditCard> = emptyList(),
-        cardPayments: List<CardPayment> = emptyList()
+        cardPayments: List<CardPayment> = emptyList(),
+        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
     ): PeriodComparisonSnapshot {
-        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val curYear = nowCal.get(Calendar.YEAR)
-        val curMonth = nowCal.get(Calendar.MONTH)
+        val (curYear, curMonth) = BillingCycle.monthForTimestamp(nowMillis, startOfMonthDay)
 
-        val start = if (isYearly) startOfYear(year) else startOfMonth(year, month)
-        val rawEnd = if (isYearly) endOfYear(year) else endOfMonth(year, month)
+        val start = if (isYearly) startOfYear(year, startOfMonthDay) else startOfMonth(year, month, startOfMonthDay)
+        val rawEnd = if (isYearly) endOfYear(year, startOfMonthDay) else endOfMonth(year, month, startOfMonthDay)
         val isCurrentPeriod = if (isYearly) year == curYear else (year == curYear && month == curMonth)
         val cutoff = if (isCurrentPeriod) nowMillis else rawEnd
 

@@ -18,7 +18,6 @@ data class MonthlyLedgerSnapshot(
     val summaries: List<AccountSummary>,
     val monthIn: Double,
     val monthOut: Double,
-    val carryAmount: Double,
     val monthNet: Double,
     val totalBalance: Double,
     val assetsTotal: Double,
@@ -31,46 +30,12 @@ data class MonthlyLedgerSnapshot(
 /**
  * Pure calculator for the monthly Accounts / History header and per-account balances.
  *
- * Guarantees that for any month M:
- * - `carryAmount` equals month (M - 1)'s ending `monthNet` (`in - out + priorCarry`),
- *   so positive carry adds to next month's `In`, negative carry adds `|carry|` to next month's `Out`,
- *   and `monthNet(M)` feeds straight into `carryAmount(M + 1)`.
+ * Guarantees that for any selected cycle `[monthStartMillis, monthEndMillis)`:
+ * - `monthNet` equals `monthIn - monthOut` strictly within that cycle (no carry-over).
  * - `totalBalance` (`assetsTotal - accountLiabilitiesTotal - cardLiabilityTotal`) reflects the
- *   selected month's ending Net Worth consistently with [ChartsCalculator.computeNetAssetAt].
+ *   selected cycle's ending Net Worth consistently with [ChartsCalculator.computeNetAssetAt].
  */
 object MonthlyBalanceCalculator {
-
-    /**
-     * Computes the cumulative In/Out Net before [monthStartMillis] across counted accounts.
-     *
-     * By induction (`Net(k) = (In(k) - Out(k)) + Carry(k)` with `Carry(k+1) = Net(k)`),
-     * this equals month `(M - 1)`'s ending `Net`.
-     */
-    fun computeCashflowCarryBefore(
-        monthStartMillis: Long,
-        accounts: List<Account>,
-        allTxnsIncludingDirectSet: List<AccountTransaction>
-    ): Double {
-        val countedIds = accounts
-            .filter { !it.isArchived && it.includeInTotal }
-            .map { it.id }
-            .toSet()
-        if (countedIds.isEmpty()) return 0.0
-
-        var priorIn = 0.0
-        var priorOut = 0.0
-        for (txn in allTxnsIncludingDirectSet) {
-            if (txn.occurredAt >= monthStartMillis) continue
-            if (txn.accountId !in countedIds) continue
-            if (txn.category == TxnCategory.DIRECT_SET) continue
-            if (TxnCategory.countsAsIncome(txn.isExpenseOverride, txn.direction)) {
-                priorIn += txn.amount
-            } else if (txn.direction == AccountTransaction.DIRECTION_OUT && txn.transferId == null) {
-                priorOut += txn.amount
-            }
-        }
-        return priorIn - priorOut
-    }
 
     fun compute(
         selectedYear: Int,
@@ -85,10 +50,7 @@ object MonthlyBalanceCalculator {
         cardTxns: List<CardTransaction>,
         cardPayments: List<CardPayment>
     ): MonthlyLedgerSnapshot {
-        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val curY = nowCal.get(Calendar.YEAR)
-        val curM = nowCal.get(Calendar.MONTH)
-        val isCurrentOrFuture = selectedYear > curY || (selectedYear == curY && selectedMonth >= curM)
+        val isCurrentOrFuture = nowMillis < monthEndMillis
 
         val accounts = liveSummaries.map { it.account }
         val txnsByAccount = allTxnsIncludingDirectSet.groupBy { it.accountId }
@@ -97,13 +59,6 @@ object MonthlyBalanceCalculator {
             .filter { !it.isArchived && it.includeInTotal }
             .map { it.id }
             .toSet()
-
-        // Carry amount = previous month's Net (in - out + prior carry).
-        val carryAmount = computeCashflowCarryBefore(
-            monthStartMillis = monthStartMillis,
-            accounts = accounts,
-            allTxnsIncludingDirectSet = allTxnsIncludingDirectSet
-        )
 
         var monthIn = 0.0
         var monthOut = 0.0
@@ -117,7 +72,7 @@ object MonthlyBalanceCalculator {
                 monthOut += txn.amount
             }
         }
-        val monthNet = carryAmount + monthIn - monthOut
+        val monthNet = monthIn - monthOut
 
         val selectedEndCutoff = if (isCurrentOrFuture) Long.MAX_VALUE else (monthEndMillis - 1L)
 
@@ -221,7 +176,6 @@ object MonthlyBalanceCalculator {
             summaries = adjustedSummaries,
             monthIn = monthIn,
             monthOut = monthOut,
-            carryAmount = carryAmount,
             monthNet = monthNet,
             totalBalance = netBalance,
             assetsTotal = assetsTotal,

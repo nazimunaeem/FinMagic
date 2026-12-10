@@ -10,6 +10,7 @@ import com.finmagic.data.backup.CsvBackupManager
 import com.finmagic.data.backup.CsvRestoreResult
 import com.finmagic.data.backup.SavedCsvBackup
 import com.finmagic.data.local.AppThemeMode
+import com.finmagic.data.local.BillingCycle
 import com.finmagic.data.local.PreferenceManager
 import com.finmagic.data.local.dao.CardTransactionDao
 import com.finmagic.data.repository.AccountRepository
@@ -153,11 +154,11 @@ class SettingsViewModel @Inject constructor(
     val cashIncomeCategories: StateFlow<List<String>> = preferenceManager.cashIncomeCategories
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val includeLastMonthCarry: StateFlow<Boolean> = preferenceManager.includeLastMonthCarry
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val startOfMonthDay: StateFlow<Int> = preferenceManager.startOfMonthDay
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BillingCycle.DEFAULT_START_DAY)
 
-    fun setIncludeLastMonthCarry(enabled: Boolean) {
-        viewModelScope.launch { preferenceManager.setIncludeLastMonthCarry(enabled) }
+    fun setStartOfMonthDay(day: Int) {
+        viewModelScope.launch { preferenceManager.setStartOfMonthDay(day) }
     }
 
     fun toggleLargeDebitAlerts(enabled: Boolean) {

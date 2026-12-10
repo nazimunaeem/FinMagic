@@ -53,7 +53,7 @@ data class BackupPreferencesPayload(
     val autoUpdateCheckEnabled: Boolean = true,
     val firstScanComplete: Boolean = false,
     val historySearchKeys: List<String> = emptyList(),
-    val includeLastMonthCarry: Boolean = true
+    val startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
 )
 
 @Singleton
@@ -81,7 +81,7 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
     private val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
     private val LAST_BACKUP_LABEL = stringPreferencesKey("last_backup_label")
     private val HISTORY_SEARCH_KEYS = stringSetPreferencesKey("history_search_keys")
-    private val INCLUDE_LAST_MONTH_CARRY = booleanPreferencesKey("include_last_month_carry")
+    private val START_OF_MONTH_DAY = intPreferencesKey("start_of_month_day")
 
     val notificationsEnabled: Flow<Boolean> = context.dataStore.data.map { it[NOTIFICATIONS_ENABLED] ?: true }
     val alertRules: Flow<Set<String>> = context.dataStore.data.map {
@@ -349,12 +349,12 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
         }
     }
 
-    val includeLastMonthCarry: Flow<Boolean> = context.dataStore.data.map {
-        it[INCLUDE_LAST_MONTH_CARRY] ?: true
+    val startOfMonthDay: Flow<Int> = context.dataStore.data.map { prefs ->
+        BillingCycle.sanitizeStartDay(prefs[START_OF_MONTH_DAY] ?: BillingCycle.DEFAULT_START_DAY)
     }
 
-    suspend fun setIncludeLastMonthCarry(enabled: Boolean) {
-        context.dataStore.edit { it[INCLUDE_LAST_MONTH_CARRY] = enabled }
+    suspend fun setStartOfMonthDay(day: Int) {
+        context.dataStore.edit { it[START_OF_MONTH_DAY] = BillingCycle.sanitizeStartDay(day) }
     }
 
     suspend fun exportSnapshot(): BackupPreferencesPayload {
@@ -376,7 +376,7 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
             autoUpdateCheckEnabled = autoUpdateCheckEnabled.first(),
             firstScanComplete = isFirstScanComplete.first(),
             historySearchKeys = historySearchKeys.first(),
-            includeLastMonthCarry = includeLastMonthCarry.first()
+            startOfMonthDay = startOfMonthDay.first()
         )
     }
 
@@ -417,7 +417,7 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
                 .toSet()
-            prefs[INCLUDE_LAST_MONTH_CARRY] = payload.includeLastMonthCarry
+            prefs[START_OF_MONTH_DAY] = BillingCycle.sanitizeStartDay(payload.startOfMonthDay)
         }
     }
 }

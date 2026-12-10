@@ -214,7 +214,7 @@ class BackupManager @Inject constructor(
                 autoUpdateCheckEnabled = rawPrefs.autoUpdateCheckEnabled,
                 firstScanComplete = rawPrefs.firstScanComplete,
                 historySearchKeys = safeList(rawPrefs.historySearchKeys),
-                includeLastMonthCarry = rawPrefs.includeLastMonthCarry
+                startOfMonthDay = com.finmagic.data.local.BillingCycle.sanitizeStartDay(rawPrefs.startOfMonthDay)
             )
             return FinMagicBackup(
                 schemaVersion = raw.schemaVersion,

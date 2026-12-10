@@ -124,7 +124,8 @@ class BackupSerializationTest {
                 themeMode = AppThemeMode.DARK.name,
                 categoryNicknames = mapOf("FOOD" to "Dining"),
                 recurringTemplates = listOf(RecurringTemplate("EXPENSE", "Rent", 25_000.0, "Housing")),
-                customAccountTypes = listOf(AccountTypeConfig("DPS", isLiability = false))
+                customAccountTypes = listOf(AccountTypeConfig("DPS", isLiability = false)),
+                startOfMonthDay = 25
             )
         )
 
@@ -142,6 +143,7 @@ class BackupSerializationTest {
             parsed.database.accountTransactions.first().isExpenseOverride
         )
         assertEquals("Dining", parsed.preferences.categoryNicknames["FOOD"])
+        assertEquals(25, parsed.preferences.startOfMonthDay)
 
         val summary = BackupManager.summarizeBackup(parsed)
         assertEquals(2, summary.accountCount)
@@ -193,6 +195,7 @@ class BackupSerializationTest {
         assertEquals(0.0, summary.netAsset, 0.01)
         assertTrue(parsed.preferences.categoryNicknames.isEmpty())
         assertTrue(parsed.preferences.historySearchKeys.isEmpty())
+        assertEquals(1, parsed.preferences.startOfMonthDay)
     }
 
     @Test

@@ -44,7 +44,6 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -64,6 +63,7 @@ import androidx.core.content.ContextCompat
 import com.finmagic.data.backup.BackupManager
 import com.finmagic.data.backup.SavedCsvBackup
 import com.finmagic.data.local.AppThemeMode
+import com.finmagic.data.local.BillingCycle
 import com.finmagic.data.sms.parsers.TxnCategory
 import com.finmagic.data.update.UpdateCheckState
 import com.finmagic.data.update.UpdateInstallState
@@ -71,6 +71,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.finmagic.ui.theme.StatusSafe
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -90,7 +91,7 @@ fun SettingsScreen(
     val largeDebitThreshold by viewModel.largeDebitThreshold.collectAsStateWithLifecycle()
     val cashExpenseCategories by viewModel.cashExpenseCategories.collectAsStateWithLifecycle()
     val cashIncomeCategories by viewModel.cashIncomeCategories.collectAsStateWithLifecycle()
-    val includeLastMonthCarry by viewModel.includeLastMonthCarry.collectAsStateWithLifecycle()
+    val startOfMonthDay by viewModel.startOfMonthDay.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val webServerState by viewModel.webServerState.collectAsStateWithLifecycle()
     val webPortalPort by viewModel.webPortalPort.collectAsStateWithLifecycle()
@@ -293,33 +294,57 @@ fun SettingsScreen(
             }
 
             // 2. Accounts & Categories
+            var showStartOfMonthDialog by remember { mutableStateOf(false) }
             SettingsGroup(
                 title = "Accounts & Categories",
                 collapsible = true,
-                summary = "${cashExpenseCategories.size + cashIncomeCategories.size} categories" +
+                summary = "Day $startOfMonthDay cycle • ${cashExpenseCategories.size + cashIncomeCategories.size} categories" +
                     if (archivedAccountCount > 0) " • $archivedAccountCount archived" else ""
             ) {
+                val (activeCycleY, activeCycleM) = remember(startOfMonthDay) {
+                    BillingCycle.monthForTimestamp(System.currentTimeMillis(), startOfMonthDay)
+                }
+                val activeCycleLabel = remember(activeCycleY, activeCycleM) {
+                    BillingCycle.formatMonthLabel(activeCycleY, activeCycleM)
+                }
+                val activeCycleSpan = remember(activeCycleY, activeCycleM, startOfMonthDay) {
+                    BillingCycle.formatCycleSpan(activeCycleY, activeCycleM, startOfMonthDay)
+                }
                 SettingsItem(
-                    icon = Icons.Filled.TrendingUp,
-                    title = "Include Last Month's Carry",
-                    description = if (includeLastMonthCarry) {
-                        "Yes • Carries previous month's ending net balance into summary"
+                    icon = Icons.Default.EventNote,
+                    title = "Start of Month Day",
+                    description = if (startOfMonthDay == BillingCycle.DEFAULT_START_DAY) {
+                        "Day 1 • Standard calendar month (1st – last day)"
                     } else {
-                        "No • Shows only current month's In, Out, and Net"
+                        val ruleHint = if (startOfMonthDay >= BillingCycle.NEXT_MONTH_RULE_THRESHOLD) {
+                            "≥15 counts in next month"
+                        } else {
+                            "counts in same month"
+                        }
+                        "Day $startOfMonthDay ($ruleHint) • $activeCycleLabel: $activeCycleSpan"
                     },
-                    onClick = { viewModel.setIncludeLastMonthCarry(!includeLastMonthCarry) },
+                    onClick = { showStartOfMonthDialog = true },
+                    modifier = Modifier.testTag("settings_start_of_month_day_item"),
                     trailing = {
-                        Switch(
-                            checked = includeLastMonthCarry,
-                            onCheckedChange = { viewModel.setIncludeLastMonthCarry(it) },
-                            modifier = Modifier.testTag("include_last_month_carry_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                checkedTrackColor = StatusSafe
-                            )
+                        Text(
+                            text = "Day $startOfMonthDay",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 )
+
+                if (showStartOfMonthDialog) {
+                    StartOfMonthDayDialog(
+                        currentDay = startOfMonthDay,
+                        onDismiss = { showStartOfMonthDialog = false },
+                        onSave = { chosen ->
+                            viewModel.setStartOfMonthDay(chosen)
+                            showStartOfMonthDialog = false
+                        }
+                    )
+                }
 
                 HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
 
@@ -1343,3 +1368,149 @@ private fun StatusMiniTile(
         }
     }
 }
+
+@Composable
+private fun StartOfMonthDayDialog(
+    currentDay: Int,
+    onDismiss: () -> Unit,
+    onSave: (Int) -> Unit
+) {
+    var pickedDay by remember { mutableIntStateOf(BillingCycle.sanitizeStartDay(currentDay)) }
+    val presets = listOf(1, 5, 10, 15, 20, 25, 28)
+
+    val (activeY, activeM) = remember(pickedDay) {
+        BillingCycle.monthForTimestamp(System.currentTimeMillis(), pickedDay)
+    }
+    val activeLabel = remember(activeY, activeM) { BillingCycle.formatMonthLabel(activeY, activeM) }
+    val activeSpan = remember(activeY, activeM, pickedDay) {
+        if (pickedDay == BillingCycle.DEFAULT_START_DAY) {
+            "1st – last day of month"
+        } else {
+            BillingCycle.formatCycleSpan(activeY, activeM, pickedDay)
+        }
+    }
+    val decemberSpan = remember(pickedDay) {
+        val sampleYear = Calendar.getInstance().get(Calendar.YEAR)
+        if (pickedDay == BillingCycle.DEFAULT_START_DAY) {
+            "1 Dec – 31 Dec"
+        } else {
+            BillingCycle.formatCycleSpan(sampleYear, Calendar.DECEMBER, pickedDay)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Start of Month Day", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Choose which day of the month your monthly cycle begins. Days 15–31 count as the start of next month (e.g. 25 Nov starts December; 15 Nov counts in December, 14 Nov in November).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = { pickedDay = (pickedDay - 1).coerceAtLeast(BillingCycle.MIN_START_DAY) },
+                        enabled = pickedDay > BillingCycle.MIN_START_DAY,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("start_month_day_dec")
+                    ) {
+                        Text("-", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Day $pickedDay",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (pickedDay >= BillingCycle.NEXT_MONTH_RULE_THRESHOLD) {
+                                "Counts in next month"
+                            } else {
+                                "Counts in same month"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { pickedDay = (pickedDay + 1).coerceAtMost(BillingCycle.MAX_START_DAY) },
+                        enabled = pickedDay < BillingCycle.MAX_START_DAY,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("start_month_day_inc")
+                    ) {
+                        Text("+", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    presets.chunked(4).forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            row.forEach { preset ->
+                                FilterChip(
+                                    selected = pickedDay == preset,
+                                    onClick = { pickedDay = preset },
+                                    label = { Text("$preset") },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("start_month_preset_$preset")
+                                )
+                            }
+                            repeat(4 - row.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "December example: $decemberSpan",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Active month today: $activeLabel ($activeSpan)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(pickedDay) },
+                modifier = Modifier.testTag("start_month_day_save")
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+

@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/img_app_logo_1795364021655"
+        android:drawable="@drawable/img_finmagic_app_logo"
         android:gravity="center" />
 </layer-list>

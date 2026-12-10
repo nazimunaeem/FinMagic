@@ -424,4 +424,53 @@ class ChartsCalculatorTest {
         assertEquals(100_000.0, assetsFeb, 0.01)
         assertEquals(100_000.0, netFeb, 0.01)
     }
+
+    @Test
+    fun buildCashflowAndSnapshot_respectsCustomStartOfMonthDay() {
+        val bank = bankAccount(1L)
+        val accounts = listOf(bank)
+        val nov14 = ts(2026, Calendar.NOVEMBER, 14)
+        val nov15 = ts(2026, Calendar.NOVEMBER, 15)
+        val nov25 = ts(2026, Calendar.NOVEMBER, 25)
+        val nowDec10 = ts(2026, Calendar.DECEMBER, 10)
+
+        val allTxns = listOf(
+            txn(1, 1L, AccountTransaction.DIRECTION_OUT, 500.0, nov14, category = "Food"),
+            txn(2, 1L, AccountTransaction.DIRECTION_OUT, 1_500.0, nov15, category = "Shopping"),
+            txn(3, 1L, AccountTransaction.DIRECTION_IN, 30_000.0, nov25, category = "Salary", isExpenseOverride = AccountTransaction.EXPENSE_INCLUDED)
+        )
+        val txnsByAccount = allTxns.groupBy { it.accountId }
+
+        // With startDay = 15: 14 Nov is November, 15 Nov and 25 Nov are December
+        val dec15Daily = ChartsCalculator.buildCashflowSeries(
+            granularity = ChartGranularity.DAILY,
+            year = 2026,
+            month = Calendar.DECEMBER,
+            accounts = accounts,
+            allAccountTxns = allTxns,
+            allCardTxns = emptyList(),
+            nowMillis = nowDec10,
+            startOfMonthDay = 15
+        )
+        assertEquals(26, dec15Daily.size) // 15..30 Nov (16 days) + 1..10 Dec (10 days)
+        assertEquals("15 Nov", dec15Daily.first().fullLabel)
+        assertEquals(30_000.0, dec15Daily.sumOf { it.income }, 0.01)
+        assertEquals(1_500.0, dec15Daily.sumOf { it.expense }, 0.01)
+
+        // With startDay = 25: 14 Nov and 15 Nov are November; 25 Nov is December
+        val dec25Snap = ChartsCalculator.buildPeriodSnapshot(
+            isYearly = false,
+            year = 2026,
+            month = Calendar.DECEMBER,
+            accounts = accounts,
+            txnsByAccount = txnsByAccount,
+            bills = emptyList(),
+            allAccountTxns = allTxns,
+            allCardTxns = emptyList(),
+            nowMillis = nowDec10,
+            startOfMonthDay = 25
+        )
+        assertEquals(30_000.0, dec25Snap.income, 0.01)
+        assertEquals(0.0, dec25Snap.expense, 0.01)
+    }
 }

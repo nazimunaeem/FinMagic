@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.finmagic.data.local.AccountTypeConfig
+import com.finmagic.data.local.BillingCycle
 import com.finmagic.data.local.PreferenceManager
 import com.finmagic.data.local.dao.AccountDao
 import com.finmagic.data.local.dao.AccountTransactionDao
@@ -22,7 +23,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -85,6 +88,30 @@ class ChartsViewModel @Inject constructor(
     private val _compareYearlyMode = MutableStateFlow(false)
     private val _periodA = MutableStateFlow(initialYear to initialMonth)
     private val _periodB = MutableStateFlow(prevCal.get(Calendar.YEAR) to prevCal.get(Calendar.MONTH))
+    private val _startOfMonthDay = MutableStateFlow(BillingCycle.DEFAULT_START_DAY)
+    private var appliedStartDay: Int? = null
+
+    init {
+        viewModelScope.launch {
+            preferenceManager.startOfMonthDay
+                .distinctUntilChanged()
+                .collect { day ->
+                    _startOfMonthDay.value = day
+                    if (appliedStartDay != day) {
+                        appliedStartDay = day
+                        val (curY, curM) = BillingCycle.monthForTimestamp(System.currentTimeMillis(), day)
+                        _selectedYear.value = curY
+                        _selectedMonth.value = curM
+                        _periodA.value = curY to curM
+                        _periodB.value = if (_compareYearlyMode.value) {
+                            (curY - 1) to curM
+                        } else {
+                            BillingCycle.stepMonth(curY, curM, -1)
+                        }
+                    }
+                }
+        }
+    }
 
     private data class DbSnapshot(
         val accounts: List<Account>,
@@ -105,7 +132,8 @@ class ChartsViewModel @Inject constructor(
         val categoryShowIncome: Boolean,
         val compareYearlyMode: Boolean,
         val periodA: Pair<Int, Int>,
-        val periodB: Pair<Int, Int>
+        val periodB: Pair<Int, Int>,
+        val startOfMonthDay: Int
     )
 
     private val dbFlow = combine(
@@ -131,28 +159,38 @@ class ChartsViewModel @Inject constructor(
         _compareOverlay,
         _categoryShowIncome
     ) { g, y, m, cmp, catInc ->
-        SelectionState(g, y, m, cmp, catInc, false, initialYear to initialMonth, initialYear to initialMonth)
+        SelectionState(
+            g, y, m, cmp, catInc,
+            compareYearlyMode = false,
+            periodA = initialYear to initialMonth,
+            periodB = initialYear to initialMonth,
+            startOfMonthDay = BillingCycle.DEFAULT_START_DAY
+        )
     }
 
     private val compareControlsFlow = combine(
         _compareYearlyMode,
         _periodA,
-        _periodB
-    ) { yearly, pA, pB -> Triple(yearly, pA, pB) }
+        _periodB,
+        _startOfMonthDay
+    ) { yearly, pA, pB, startDay ->
+        listOf(yearly, pA, pB, startDay)
+    }
 
     private val controlsFlow = combine(mainControlsFlow, compareControlsFlow) { main, cmp ->
+        @Suppress("UNCHECKED_CAST")
         main.copy(
-            compareYearlyMode = cmp.first,
-            periodA = cmp.second,
-            periodB = cmp.third
+            compareYearlyMode = cmp[0] as Boolean,
+            periodA = cmp[1] as Pair<Int, Int>,
+            periodB = cmp[2] as Pair<Int, Int>,
+            startOfMonthDay = cmp[3] as Int
         )
     }
 
     val uiState: StateFlow<ChartsUiState> = combine(dbFlow, controlsFlow) { db, sel ->
         val nowMillis = System.currentTimeMillis()
-        val curCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val curY = curCal.get(Calendar.YEAR)
-        val curM = curCal.get(Calendar.MONTH)
+        val startDay = sel.startOfMonthDay
+        val (curY, curM) = BillingCycle.monthForTimestamp(nowMillis, startDay)
 
         val txnsByAccount = db.accountTxns.groupBy { it.accountId }
         val countedIds = db.accounts.filter { !it.isArchived && it.includeInTotal }.map { it.id }.toSet()
@@ -160,29 +198,29 @@ class ChartsViewModel @Inject constructor(
         val primarySeries = when (sel.granularity) {
             ChartGranularity.DAILY -> ChartsCalculator.buildDailyNetAssetSeries(
                 sel.year, sel.month, db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments
+                db.cards, db.cardTxns, db.cardPayments, startDay
             )
             ChartGranularity.MONTHLY -> ChartsCalculator.buildMonthlyNetAssetSeries(
                 sel.year, db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments
+                db.cards, db.cardTxns, db.cardPayments, startDay
             )
             ChartGranularity.YEARLY -> ChartsCalculator.buildYearlyNetAssetSeries(
                 db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments
+                db.cards, db.cardTxns, db.cardPayments, startDay
             )
         }
 
-        val (prevY, prevM) = previousMonth(sel.year, sel.month)
+        val (prevY, prevM) = BillingCycle.stepMonth(sel.year, sel.month, -1)
         val comparisonSeries = if (!sel.compareOverlay) {
             emptyList()
         } else when (sel.granularity) {
             ChartGranularity.DAILY -> ChartsCalculator.buildDailyNetAssetSeries(
                 prevY, prevM, db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments
+                db.cards, db.cardTxns, db.cardPayments, startDay
             )
             ChartGranularity.MONTHLY -> ChartsCalculator.buildMonthlyNetAssetSeries(
                 sel.year - 1, db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments
+                db.cards, db.cardTxns, db.cardPayments, startDay
             )
             ChartGranularity.YEARLY -> emptyList()
         }
@@ -194,7 +232,11 @@ class ChartsViewModel @Inject constructor(
         }
 
         val periodLabel = when (sel.granularity) {
-            ChartGranularity.DAILY -> monthYearText(sel.year, sel.month)
+            ChartGranularity.DAILY -> {
+                val span = BillingCycle.formatCycleSpan(sel.year, sel.month, startDay)
+                val base = monthYearText(sel.year, sel.month)
+                if (span.isNotBlank()) "$base ($span)" else base
+            }
             ChartGranularity.MONTHLY -> sel.year.toString()
             ChartGranularity.YEARLY -> {
                 val firstY = primarySeries.firstOrNull()?.label ?: curY.toString()
@@ -204,7 +246,7 @@ class ChartsViewModel @Inject constructor(
         }
 
         val canStepNext = when (sel.granularity) {
-            ChartGranularity.DAILY -> sel.year < curY || (sel.year == curY && sel.month < curM)
+            ChartGranularity.DAILY -> BillingCycle.isBefore(sel.year, sel.month, curY, curM)
             ChartGranularity.MONTHLY -> sel.year < curY
             ChartGranularity.YEARLY -> false
         }
@@ -220,14 +262,14 @@ class ChartsViewModel @Inject constructor(
 
         val previousAnchorNet = when (sel.granularity) {
             ChartGranularity.DAILY -> {
-                val endPrevMonth = ChartsCalculator.endOfMonth(prevY, prevM)
+                val endPrevMonth = ChartsCalculator.endOfMonth(prevY, prevM, startDay)
                 ChartsCalculator.computeNetAssetAt(
                     endPrevMonth, db.accounts, txnsByAccount, db.bills, nowMillis,
                     db.cards, db.cardTxns, db.cardPayments
                 ).first
             }
             ChartGranularity.MONTHLY -> {
-                val endPrevYear = ChartsCalculator.endOfYear(sel.year - 1)
+                val endPrevYear = ChartsCalculator.endOfYear(sel.year - 1, startDay)
                 ChartsCalculator.computeNetAssetAt(
                     endPrevYear, db.accounts, txnsByAccount, db.bills, nowMillis,
                     db.cards, db.cardTxns, db.cardPayments
@@ -243,7 +285,7 @@ class ChartsViewModel @Inject constructor(
         } else null
 
         val cashflowSeries = ChartsCalculator.buildCashflowSeries(
-            sel.granularity, sel.year, sel.month, db.accounts, db.accountTxns, db.cardTxns, nowMillis
+            sel.granularity, sel.year, sel.month, db.accounts, db.accountTxns, db.cardTxns, nowMillis, startDay
         )
         val totalIncome = cashflowSeries.sumOf { it.income }
         val totalExpense = cashflowSeries.sumOf { it.expense }
@@ -251,26 +293,26 @@ class ChartsViewModel @Inject constructor(
         val (catStart, catEnd, prevCatStart, prevCatEnd) = when (sel.granularity) {
             ChartGranularity.DAILY -> {
                 listOf(
-                    ChartsCalculator.startOfMonth(sel.year, sel.month),
-                    ChartsCalculator.endOfMonth(sel.year, sel.month),
-                    ChartsCalculator.startOfMonth(prevY, prevM),
-                    ChartsCalculator.endOfMonth(prevY, prevM)
+                    ChartsCalculator.startOfMonth(sel.year, sel.month, startDay),
+                    ChartsCalculator.endOfMonth(sel.year, sel.month, startDay),
+                    ChartsCalculator.startOfMonth(prevY, prevM, startDay),
+                    ChartsCalculator.endOfMonth(prevY, prevM, startDay)
                 )
             }
             ChartGranularity.MONTHLY -> {
                 listOf(
-                    ChartsCalculator.startOfYear(sel.year),
-                    ChartsCalculator.endOfYear(sel.year),
-                    ChartsCalculator.startOfYear(sel.year - 1),
-                    ChartsCalculator.endOfYear(sel.year - 1)
+                    ChartsCalculator.startOfYear(sel.year, startDay),
+                    ChartsCalculator.endOfYear(sel.year, startDay),
+                    ChartsCalculator.startOfYear(sel.year - 1, startDay),
+                    ChartsCalculator.endOfYear(sel.year - 1, startDay)
                 )
             }
             ChartGranularity.YEARLY -> {
                 listOf(
-                    ChartsCalculator.startOfYear(curY),
-                    ChartsCalculator.endOfYear(curY),
-                    ChartsCalculator.startOfYear(curY - 1),
-                    ChartsCalculator.endOfYear(curY - 1)
+                    ChartsCalculator.startOfYear(curY, startDay),
+                    ChartsCalculator.endOfYear(curY, startDay),
+                    ChartsCalculator.startOfYear(curY - 1, startDay),
+                    ChartsCalculator.endOfYear(curY - 1, startDay)
                 )
             }
         }
@@ -301,8 +343,8 @@ class ChartsViewModel @Inject constructor(
             db.cardTxns.minOfOrNull { it.occurredAt },
             db.bills.minOfOrNull { it.detectedAt }
         ).minOrNull() ?: nowMillis
-        val firstYear = Calendar.getInstance().apply { timeInMillis = earliestMillis }
-            .get(Calendar.YEAR).coerceAtMost(curY)
+        val firstYear = BillingCycle.monthForTimestamp(earliestMillis, startDay).first
+            .coerceAtMost(curY)
         val availableYears = (firstYear..curY).toList().reversed()
 
         val snapshotA = ChartsCalculator.buildPeriodSnapshot(
@@ -316,7 +358,8 @@ class ChartsViewModel @Inject constructor(
             allCardTxns = db.cardTxns,
             nowMillis = nowMillis,
             cards = db.cards,
-            cardPayments = db.cardPayments
+            cardPayments = db.cardPayments,
+            startOfMonthDay = startDay
         )
         val snapshotB = ChartsCalculator.buildPeriodSnapshot(
             isYearly = sel.compareYearlyMode,
@@ -329,7 +372,8 @@ class ChartsViewModel @Inject constructor(
             allCardTxns = db.cardTxns,
             nowMillis = nowMillis,
             cards = db.cards,
-            cardPayments = db.cardPayments
+            cardPayments = db.cardPayments,
+            startOfMonthDay = startDay
         )
 
         ChartsUiState(
@@ -372,7 +416,7 @@ class ChartsViewModel @Inject constructor(
     fun stepPrevious() {
         when (_granularity.value) {
             ChartGranularity.DAILY -> {
-                val (py, pm) = previousMonth(_selectedYear.value, _selectedMonth.value)
+                val (py, pm) = BillingCycle.stepMonth(_selectedYear.value, _selectedMonth.value, -1)
                 _selectedYear.value = py
                 _selectedMonth.value = pm
             }
@@ -384,15 +428,11 @@ class ChartsViewModel @Inject constructor(
     }
 
     fun stepNext() {
-        val cur = Calendar.getInstance()
-        val curY = cur.get(Calendar.YEAR)
-        val curM = cur.get(Calendar.MONTH)
+        val (curY, curM) = BillingCycle.monthForTimestamp(System.currentTimeMillis(), _startOfMonthDay.value)
         when (_granularity.value) {
             ChartGranularity.DAILY -> {
-                var m = _selectedMonth.value + 1
-                var y = _selectedYear.value
-                if (m > 11) { m = 0; y += 1 }
-                if (y < curY || (y == curY && m <= curM)) {
+                val (y, m) = BillingCycle.stepMonth(_selectedYear.value, _selectedMonth.value, +1)
+                if (BillingCycle.isSameOrBefore(y, m, curY, curM)) {
                     _selectedYear.value = y
                     _selectedMonth.value = m
                 }
@@ -417,7 +457,7 @@ class ChartsViewModel @Inject constructor(
     fun setCompareYearlyMode(yearly: Boolean) {
         _compareYearlyMode.value = yearly
         if (yearly) {
-            val curY = Calendar.getInstance().get(Calendar.YEAR)
+            val (curY, _) = BillingCycle.monthForTimestamp(System.currentTimeMillis(), _startOfMonthDay.value)
             _periodA.value = curY to _periodA.value.second
             _periodB.value = (curY - 1) to _periodB.value.second
         }
@@ -438,25 +478,15 @@ class ChartsViewModel @Inject constructor(
     }
 
     private fun stepPair(pair: Pair<Int, Int>, yearly: Boolean, delta: Int): Pair<Int, Int> {
-        val cur = Calendar.getInstance()
-        val curY = cur.get(Calendar.YEAR)
-        val curM = cur.get(Calendar.MONTH)
+        val (curY, curM) = BillingCycle.monthForTimestamp(System.currentTimeMillis(), _startOfMonthDay.value)
         return if (yearly) {
             val nextY = (pair.first + delta).coerceAtMost(curY)
             nextY to pair.second
         } else {
-            val cal = Calendar.getInstance().apply {
-                set(pair.first, pair.second, 1)
-                add(Calendar.MONTH, delta)
-            }
-            val ny = cal.get(Calendar.YEAR)
-            val nm = cal.get(Calendar.MONTH)
-            if (ny > curY || (ny == curY && nm > curM)) pair else ny to nm
+            val (ny, nm) = BillingCycle.stepMonth(pair.first, pair.second, delta)
+            if (!BillingCycle.isSameOrBefore(ny, nm, curY, curM)) pair else ny to nm
         }
     }
-
-    private fun previousMonth(year: Int, month: Int): Pair<Int, Int> =
-        if (month == 0) (year - 1) to 11 else year to (month - 1)
 
     private fun monthYearText(year: Int, month: Int): String =
         SimpleDateFormat("MMM yyyy", Locale.US).format(

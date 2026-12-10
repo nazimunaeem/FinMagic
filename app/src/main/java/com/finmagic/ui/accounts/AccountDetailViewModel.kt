@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.finmagic.data.local.AccountTypeConfig
+import com.finmagic.data.local.BillingCycle
 import com.finmagic.data.local.PreferenceManager
 import com.finmagic.data.local.entity.Account
 import com.finmagic.data.local.entity.AccountTransaction
@@ -63,6 +64,10 @@ class AccountDetailViewModel @Inject constructor(
     val allAccountTypes: StateFlow<List<AccountTypeConfig>> =
         preferenceManager.allAccountTypes
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val startOfMonthDay: StateFlow<Int> =
+        preferenceManager.startOfMonthDay
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BillingCycle.DEFAULT_START_DAY)
 
     private val _allAccounts = MutableStateFlow<List<Account>>(emptyList())
     val allAccounts: StateFlow<List<Account>> = _allAccounts.asStateFlow()

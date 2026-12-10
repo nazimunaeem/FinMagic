@@ -50,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.finmagic.data.local.BillingCycle
 import com.finmagic.data.local.entity.Account
 import com.finmagic.data.local.entity.AccountTransaction
 import com.finmagic.data.repository.AccountRepository
@@ -101,20 +103,28 @@ fun AccountDetailScreen(
     var editTxn by remember { mutableStateOf<AccountTransaction?>(null) }
     var correctTxn by remember { mutableStateOf<AccountTransaction?>(null) }
 
+    val startOfMonthDay by viewModel.startOfMonthDay.collectAsStateWithLifecycle()
+
     // Month paging for the transaction list (month is 0-based).
-    val nowCal = remember { Calendar.getInstance() }
-    var historyYear by rememberSaveable { mutableIntStateOf(nowCal.get(Calendar.YEAR)) }
-    var historyMonth by rememberSaveable { mutableIntStateOf(nowCal.get(Calendar.MONTH)) }
+    val initialBilling = remember {
+        BillingCycle.monthForTimestamp(System.currentTimeMillis(), startOfMonthDay)
+    }
+    var historyYear by rememberSaveable { mutableIntStateOf(initialBilling.first) }
+    var historyMonth by rememberSaveable { mutableIntStateOf(initialBilling.second) }
+    var appliedStartDay by rememberSaveable { mutableIntStateOf(startOfMonthDay) }
+    LaunchedEffect(startOfMonthDay) {
+        if (appliedStartDay != startOfMonthDay) {
+            appliedStartDay = startOfMonthDay
+            val (activeY, activeM) = BillingCycle.monthForTimestamp(System.currentTimeMillis(), startOfMonthDay)
+            historyYear = activeY
+            historyMonth = activeM
+        }
+    }
 
     val balanceTrails = remember(transactions) { AccountRepository.computeBalanceTrails(transactions) }
-    val dayGroups = remember(transactions, historyYear, historyMonth) {
-        val cal = Calendar.getInstance().apply {
-            set(historyYear, historyMonth, 1, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val start = cal.timeInMillis
-        cal.add(Calendar.MONTH, 1)
-        val end = cal.timeInMillis
+    val dayGroups = remember(transactions, historyYear, historyMonth, startOfMonthDay) {
+        val start = BillingCycle.startOfMonth(historyYear, historyMonth, startOfMonthDay)
+        val end = BillingCycle.endOfMonthExclusive(historyYear, historyMonth, startOfMonthDay)
         transactions.filter { it.category != "DirectSet" && it.occurredAt >= start && it.occurredAt < end }
             .groupBy { dayStart(it.occurredAt) }
             .toList()
@@ -193,29 +203,24 @@ fun AccountDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     item {
+                        val (curY, curM) = BillingCycle.monthForTimestamp(System.currentTimeMillis(), startOfMonthDay)
                         MonthPager(
                             year = historyYear,
                             month = historyMonth,
                             onPrevious = {
-                                var m = historyMonth - 1
-                                var y = historyYear
-                                if (m < 0) { m = 11; y -= 1 }
-                                historyMonth = m
+                                val (y, m) = BillingCycle.stepMonth(historyYear, historyMonth, -1)
                                 historyYear = y
+                                historyMonth = m
                             },
                             onNext = {
-                                val curY = nowCal.get(Calendar.YEAR)
-                                val curM = nowCal.get(Calendar.MONTH)
-                                var m = historyMonth + 1
-                                var y = historyYear
-                                if (m > 11) { m = 0; y += 1 }
-                                if (y < curY || (y == curY && m <= curM)) {
-                                    historyMonth = m
+                                val (y, m) = BillingCycle.stepMonth(historyYear, historyMonth, +1)
+                                if (BillingCycle.isSameOrBefore(y, m, curY, curM)) {
                                     historyYear = y
+                                    historyMonth = m
                                 }
                             },
-                            nextEnabled = (historyYear < nowCal.get(Calendar.YEAR)) ||
-                                (historyYear == nowCal.get(Calendar.YEAR) && historyMonth < nowCal.get(Calendar.MONTH))
+                            nextEnabled = BillingCycle.isBefore(historyYear, historyMonth, curY, curM),
+                            cycleSpan = BillingCycle.formatCycleSpan(historyYear, historyMonth, startOfMonthDay)
                         )
                     }
                     if (dayGroups.isEmpty()) {

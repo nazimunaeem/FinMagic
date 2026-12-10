@@ -1,5 +1,6 @@
 package com.finmagic.ui.accounts
 
+import com.finmagic.data.local.BillingCycle
 import com.finmagic.data.local.entity.Account
 import com.finmagic.data.local.entity.AccountSummary
 import com.finmagic.data.local.entity.AccountTransaction
@@ -7,6 +8,7 @@ import com.finmagic.data.local.entity.BillWithCard
 import com.finmagic.data.local.entity.CardPayment
 import com.finmagic.data.local.entity.CardTransaction
 import com.finmagic.data.local.entity.CreditCard
+import com.finmagic.data.sms.parsers.TxnCategory
 import com.finmagic.ui.charts.ChartsCalculator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,13 +24,6 @@ class MonthlyBalanceCalculatorTest {
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
 
-    private fun nextMonthStart(year: Int, month: Int): Long =
-        Calendar.getInstance().apply {
-            set(year, month, 1, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-            add(Calendar.MONTH, 1)
-        }.timeInMillis
-
     private fun summary(account: Account, liveBalance: Double) = AccountSummary(
         account = account,
         latestBalance = liveBalance,
@@ -40,26 +35,24 @@ class MonthlyBalanceCalculatorTest {
     )
 
     @Test
-    fun carryAmount_followsInMinusOutEqualsNetRecurrence_includingPositiveAndNegativeCarry() {
+    fun monthlySummary_computesStrictInMinusOutWithoutCarryOver() {
         val bank = Account(id = 1L, name = "EBL", kind = Account.KIND_BANK, bankName = "EBL", accountMask = "1111")
         val cash = Account(id = 2L, name = "Cash", kind = Account.KIND_CASH, bankName = "", accountMask = Account.CASH_MASK)
         val loan = Account(id = 3L, name = "Car Loan", kind = Account.KIND_BANK, bankName = "City", accountMask = "2222", accountType = Account.TYPE_LOAN, isLiability = true)
         val card = CreditCard(id = 10L, bankName = "EBL", cardLast4 = "9999", cardNickname = "Visa")
 
         val allTxns = listOf(
-            // Dec 2025: marked income 10k, out 4k -> Dec In=10k, Out=4k, Carry=0, Net=+6k (even though bank bal is 50k!)
+            // Dec 2025: marked income 10k, out 4k -> In=10k, Out=4k, Net=+6k (unmarked 50k credit excluded from In)
             AccountTransaction(id = 1, accountId = 1L, direction = AccountTransaction.DIRECTION_IN, amount = 50_000.0, balanceAfter = 50_000.0, occurredAt = ts(2025, Calendar.DECEMBER, 5)),
             AccountTransaction(id = 2, accountId = 2L, direction = AccountTransaction.DIRECTION_IN, amount = 10_000.0, occurredAt = ts(2025, Calendar.DECEMBER, 10), isExpenseOverride = AccountTransaction.EXPENSE_INCLUDED),
             AccountTransaction(id = 3, accountId = 2L, direction = AccountTransaction.DIRECTION_OUT, amount = 4_000.0, occurredAt = ts(2025, Calendar.DECEMBER, 15)),
 
-            // Jan 2026: marked income 3k, out 11k (Cash 2k + Loan 9k)
-            // Carry from Dec = +6k -> Effective In = 3k + 6k = 9k, Out = 11k -> Net = -2k!
+            // Jan 2026: marked income 3k, out 11k (Cash 2k + Loan 9k) -> strict Net = 3k - 11k = -8k (no carry)
             AccountTransaction(id = 4, accountId = 1L, direction = AccountTransaction.DIRECTION_IN, amount = 3_000.0, balanceAfter = 53_000.0, occurredAt = ts(2026, Calendar.JANUARY, 5), isExpenseOverride = AccountTransaction.EXPENSE_INCLUDED),
             AccountTransaction(id = 5, accountId = 2L, direction = AccountTransaction.DIRECTION_OUT, amount = 2_000.0, occurredAt = ts(2026, Calendar.JANUARY, 12)),
             AccountTransaction(id = 6, accountId = 3L, direction = AccountTransaction.DIRECTION_OUT, amount = 9_000.0, occurredAt = ts(2026, Calendar.JANUARY, 20)),
 
-            // Feb 2026: marked income 8k, out 3k
-            // Carry from Jan = -2k (neg net adds to Out!) -> In = 8k, Effective Out = 3k + 2k = 5k -> Net = +3k!
+            // Feb 2026: marked income 8k, out 3k -> strict Net = 8k - 3k = +5k (no carry)
             AccountTransaction(id = 7, accountId = 1L, direction = AccountTransaction.DIRECTION_IN, amount = 8_000.0, balanceAfter = 61_000.0, occurredAt = ts(2026, Calendar.FEBRUARY, 2), isExpenseOverride = AccountTransaction.EXPENSE_INCLUDED),
             AccountTransaction(id = 8, accountId = 1L, direction = AccountTransaction.DIRECTION_OUT, amount = 3_000.0, balanceAfter = 58_000.0, occurredAt = ts(2026, Calendar.FEBRUARY, 4))
         )
@@ -98,8 +91,8 @@ class MonthlyBalanceCalculatorTest {
         val decSnap = MonthlyBalanceCalculator.compute(
             selectedYear = 2025,
             selectedMonth = Calendar.DECEMBER,
-            monthStartMillis = ChartsCalculator.startOfMonth(2025, Calendar.DECEMBER),
-            monthEndMillis = nextMonthStart(2025, Calendar.DECEMBER),
+            monthStartMillis = BillingCycle.startOfMonth(2025, Calendar.DECEMBER),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2025, Calendar.DECEMBER),
             nowMillis = nowInFeb,
             liveSummaries = liveSummaries,
             allTxnsIncludingDirectSet = allTxns,
@@ -109,7 +102,6 @@ class MonthlyBalanceCalculatorTest {
             cardPayments = payments
         )
         assertFalse(decSnap.isCurrentMonth)
-        assertEquals(0.0, decSnap.carryAmount, 0.01)
         assertEquals(10_000.0, decSnap.monthIn, 0.01)
         assertEquals(4_000.0, decSnap.monthOut, 0.01)
         assertEquals(6_000.0, decSnap.monthNet, 0.01)
@@ -118,8 +110,8 @@ class MonthlyBalanceCalculatorTest {
         val janSnap = MonthlyBalanceCalculator.compute(
             selectedYear = 2026,
             selectedMonth = Calendar.JANUARY,
-            monthStartMillis = ChartsCalculator.startOfMonth(2026, Calendar.JANUARY),
-            monthEndMillis = nextMonthStart(2026, Calendar.JANUARY),
+            monthStartMillis = BillingCycle.startOfMonth(2026, Calendar.JANUARY),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2026, Calendar.JANUARY),
             nowMillis = nowInFeb,
             liveSummaries = liveSummaries,
             allTxnsIncludingDirectSet = allTxns,
@@ -129,18 +121,15 @@ class MonthlyBalanceCalculatorTest {
             cardPayments = payments
         )
         assertFalse(janSnap.isCurrentMonth)
-        // Carry equals Dec's Net (+6,000)
-        assertEquals(decSnap.monthNet, janSnap.carryAmount, 0.01)
         assertEquals(3_000.0, janSnap.monthIn, 0.01)
         assertEquals(11_000.0, janSnap.monthOut, 0.01)
-        // Jan Net = (3,000 + 6,000) - 11,000 = -2,000
-        assertEquals(-2_000.0, janSnap.monthNet, 0.01)
+        assertEquals(-8_000.0, janSnap.monthNet, 0.01)
 
         val febSnap = MonthlyBalanceCalculator.compute(
             selectedYear = 2026,
             selectedMonth = Calendar.FEBRUARY,
-            monthStartMillis = ChartsCalculator.startOfMonth(2026, Calendar.FEBRUARY),
-            monthEndMillis = nextMonthStart(2026, Calendar.FEBRUARY),
+            monthStartMillis = BillingCycle.startOfMonth(2026, Calendar.FEBRUARY),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2026, Calendar.FEBRUARY),
             nowMillis = nowInFeb,
             liveSummaries = liveSummaries,
             allTxnsIncludingDirectSet = allTxns,
@@ -150,28 +139,9 @@ class MonthlyBalanceCalculatorTest {
             cardPayments = payments
         )
         assertTrue(febSnap.isCurrentMonth)
-        // Carry equals Jan's negative Net (-2,000), which adds +2,000 to Feb's Out
-        assertEquals(janSnap.monthNet, febSnap.carryAmount, 0.01)
         assertEquals(8_000.0, febSnap.monthIn, 0.01)
         assertEquals(3_000.0, febSnap.monthOut, 0.01)
-        // Feb Net = 8,000 - (3,000 + 2,000) = +3,000
-        assertEquals(3_000.0, febSnap.monthNet, 0.01)
-
-        // March carry must equal Feb's Net (+3,000)
-        val marSnap = MonthlyBalanceCalculator.compute(
-            selectedYear = 2026,
-            selectedMonth = Calendar.MARCH,
-            monthStartMillis = ChartsCalculator.startOfMonth(2026, Calendar.MARCH),
-            monthEndMillis = nextMonthStart(2026, Calendar.MARCH),
-            nowMillis = ts(2026, Calendar.MARCH, 5),
-            liveSummaries = liveSummaries,
-            allTxnsIncludingDirectSet = allTxns,
-            allBills = bills,
-            cards = listOf(card),
-            cardTxns = emptyList<CardTransaction>(),
-            cardPayments = payments
-        )
-        assertEquals(febSnap.monthNet, marSnap.carryAmount, 0.01)
+        assertEquals(5_000.0, febSnap.monthNet, 0.01)
     }
 
     @Test
@@ -186,12 +156,9 @@ class MonthlyBalanceCalculatorTest {
         val nowInMar = ts(2026, Calendar.MARCH, 20)
 
         val allTxns = listOf(
-            // Bank had 100k prior to Feb 5 (earliest SMS balanceAfter proves 100k existed at Jan 31)
             AccountTransaction(id = 1, accountId = 1L, direction = AccountTransaction.DIRECTION_OUT, amount = 20_000.0, balanceAfter = 80_000.0, occurredAt = feb5),
-            // Bank ATM withdrawal in Jan -> Cash receives 40k in Jan, later written down via DirectSet in Feb to 5k
             AccountTransaction(id = 2, accountId = 2L, direction = AccountTransaction.DIRECTION_IN, amount = 40_000.0, occurredAt = jan10, transferId = 10L),
-            AccountTransaction(id = 3, accountId = 2L, direction = AccountTransaction.DIRECTION_OUT, amount = 35_000.0, occurredAt = feb15Set, category = com.finmagic.data.sms.parsers.TxnCategory.DIRECT_SET),
-            // March expense
+            AccountTransaction(id = 3, accountId = 2L, direction = AccountTransaction.DIRECTION_OUT, amount = 35_000.0, occurredAt = feb15Set, category = TxnCategory.DIRECT_SET),
             AccountTransaction(id = 4, accountId = 2L, direction = AccountTransaction.DIRECTION_OUT, amount = 1_000.0, occurredAt = mar4, category = "Food")
         )
         val liveSummaries = listOf(summary(bank, 80_000.0), summary(cash, 4_000.0))
@@ -200,7 +167,7 @@ class MonthlyBalanceCalculatorTest {
             selectedYear = 2026,
             selectedMonth = Calendar.JANUARY,
             monthStartMillis = ChartsCalculator.startOfMonth(2026, Calendar.JANUARY),
-            monthEndMillis = nextMonthStart(2026, Calendar.JANUARY),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2026, Calendar.JANUARY),
             nowMillis = nowInMar,
             liveSummaries = liveSummaries,
             allTxnsIncludingDirectSet = allTxns,
@@ -213,7 +180,7 @@ class MonthlyBalanceCalculatorTest {
             selectedYear = 2026,
             selectedMonth = Calendar.FEBRUARY,
             monthStartMillis = ChartsCalculator.startOfMonth(2026, Calendar.FEBRUARY),
-            monthEndMillis = nextMonthStart(2026, Calendar.FEBRUARY),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2026, Calendar.FEBRUARY),
             nowMillis = nowInMar,
             liveSummaries = liveSummaries,
             allTxnsIncludingDirectSet = allTxns,
@@ -226,7 +193,7 @@ class MonthlyBalanceCalculatorTest {
             selectedYear = 2026,
             selectedMonth = Calendar.MARCH,
             monthStartMillis = ChartsCalculator.startOfMonth(2026, Calendar.MARCH),
-            monthEndMillis = nextMonthStart(2026, Calendar.MARCH),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2026, Calendar.MARCH),
             nowMillis = nowInMar,
             liveSummaries = liveSummaries,
             allTxnsIncludingDirectSet = allTxns,
@@ -236,20 +203,94 @@ class MonthlyBalanceCalculatorTest {
             cardPayments = emptyList()
         )
 
-        // Net Worth checks:
         assertEquals(105_000.0, janSnap.totalBalance, 0.01)
         assertEquals(85_000.0, febSnap.totalBalance, 0.01)
         assertEquals(84_000.0, marSnap.totalBalance, 0.01)
 
-        // Carry-over checks (excludes DirectSet & transfers, only marked income vs out):
-        // Jan: In=0, Out=0 -> Net=0
         assertEquals(0.0, janSnap.monthNet, 0.01)
-        // Feb: Bank Out 20k -> Net = -20k (DirectSet excluded)
-        assertEquals(0.0, febSnap.carryAmount, 0.01)
         assertEquals(20_000.0, febSnap.monthOut, 0.01)
         assertEquals(-20_000.0, febSnap.monthNet, 0.01)
-        // Mar: Carry = -20k (from Feb Net), Cash Out 1k -> Effective Out 21k -> Net = -21k
-        assertEquals(febSnap.monthNet, marSnap.carryAmount, 0.01)
-        assertEquals(-21_000.0, marSnap.monthNet, 0.01)
+        assertEquals(1_000.0, marSnap.monthOut, 0.01)
+        assertEquals(-1_000.0, marSnap.monthNet, 0.01)
+    }
+
+    @Test
+    fun customStartDay15And25_routesNovDatesCorrectlyAndDetectsActiveMonth() {
+        val bank = Account(id = 1L, name = "EBL", kind = Account.KIND_BANK, bankName = "EBL", accountMask = "1111")
+        val allTxns = listOf(
+            // 14 Nov counts in November when startDay=15
+            AccountTransaction(id = 1, accountId = 1L, direction = AccountTransaction.DIRECTION_OUT, amount = 500.0, occurredAt = ts(2026, Calendar.NOVEMBER, 14)),
+            // 15 Nov counts in December when startDay=15 (and in November when startDay=25!)
+            AccountTransaction(id = 2, accountId = 1L, direction = AccountTransaction.DIRECTION_OUT, amount = 1_200.0, occurredAt = ts(2026, Calendar.NOVEMBER, 15)),
+            // 25 Nov counts in December for both startDay=15 and startDay=25
+            AccountTransaction(id = 3, accountId = 1L, direction = AccountTransaction.DIRECTION_IN, amount = 20_000.0, occurredAt = ts(2026, Calendar.NOVEMBER, 25), isExpenseOverride = AccountTransaction.EXPENSE_INCLUDED)
+        )
+        val live = listOf(summary(bank, 50_000.0))
+        // Today is 26 Nov 2026 -> under startDay=25, November is PAST, December is CURRENT!
+        val nowNov26 = ts(2026, Calendar.NOVEMBER, 26)
+
+        val nov25Snap = MonthlyBalanceCalculator.compute(
+            selectedYear = 2026,
+            selectedMonth = Calendar.NOVEMBER,
+            monthStartMillis = BillingCycle.startOfMonth(2026, Calendar.NOVEMBER, 25),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2026, Calendar.NOVEMBER, 25),
+            nowMillis = nowNov26,
+            liveSummaries = live,
+            allTxnsIncludingDirectSet = allTxns,
+            allBills = emptyList(),
+            cards = emptyList(),
+            cardTxns = emptyList(),
+            cardPayments = emptyList()
+        )
+        assertFalse(nov25Snap.isCurrentMonth)
+        assertEquals(1_700.0, nov25Snap.monthOut, 0.01)
+
+        val dec25Snap = MonthlyBalanceCalculator.compute(
+            selectedYear = 2026,
+            selectedMonth = Calendar.DECEMBER,
+            monthStartMillis = BillingCycle.startOfMonth(2026, Calendar.DECEMBER, 25),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2026, Calendar.DECEMBER, 25),
+            nowMillis = nowNov26,
+            liveSummaries = live,
+            allTxnsIncludingDirectSet = allTxns,
+            allBills = emptyList(),
+            cards = emptyList(),
+            cardTxns = emptyList(),
+            cardPayments = emptyList()
+        )
+        assertTrue(dec25Snap.isCurrentMonth)
+        assertEquals(20_000.0, dec25Snap.monthIn, 0.01)
+        assertEquals(0.0, dec25Snap.monthOut, 0.01)
+
+        val nov15Snap = MonthlyBalanceCalculator.compute(
+            selectedYear = 2026,
+            selectedMonth = Calendar.NOVEMBER,
+            monthStartMillis = BillingCycle.startOfMonth(2026, Calendar.NOVEMBER, 15),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2026, Calendar.NOVEMBER, 15),
+            nowMillis = nowNov26,
+            liveSummaries = live,
+            allTxnsIncludingDirectSet = allTxns,
+            allBills = emptyList(),
+            cards = emptyList(),
+            cardTxns = emptyList(),
+            cardPayments = emptyList()
+        )
+        assertEquals(500.0, nov15Snap.monthOut, 0.01)
+
+        val dec15Snap = MonthlyBalanceCalculator.compute(
+            selectedYear = 2026,
+            selectedMonth = Calendar.DECEMBER,
+            monthStartMillis = BillingCycle.startOfMonth(2026, Calendar.DECEMBER, 15),
+            monthEndMillis = BillingCycle.endOfMonthExclusive(2026, Calendar.DECEMBER, 15),
+            nowMillis = nowNov26,
+            liveSummaries = live,
+            allTxnsIncludingDirectSet = allTxns,
+            allBills = emptyList(),
+            cards = emptyList(),
+            cardTxns = emptyList(),
+            cardPayments = emptyList()
+        )
+        assertEquals(20_000.0, dec15Snap.monthIn, 0.01)
+        assertEquals(1_200.0, dec15Snap.monthOut, 0.01)
     }
 }
