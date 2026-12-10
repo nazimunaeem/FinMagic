@@ -2,6 +2,7 @@ package com.finmagic.data.repository
 
 import androidx.room.withTransaction
 import com.finmagic.data.local.AppDatabase
+import com.finmagic.data.local.PreferenceManager
 import com.finmagic.data.local.dao.AccountDao
 import com.finmagic.data.local.dao.AccountTransactionDao
 import com.finmagic.data.local.dao.SmsRecordDao
@@ -14,6 +15,7 @@ import com.finmagic.data.sms.parsers.SmsClassification
 import com.finmagic.data.sms.parsers.LedgerDirection
 import com.finmagic.data.sms.parsers.LedgerEntry
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,7 +35,8 @@ class AccountRepository @Inject constructor(
     private val transferDao: TransferDao,
     private val simResolver: com.finmagic.data.sms.SimAccountResolver,
     private val smsRecordDao: SmsRecordDao,
-    private val smsRuleApplicationDao: SmsRuleApplicationDao
+    private val smsRuleApplicationDao: SmsRuleApplicationDao,
+    private val preferenceManager: PreferenceManager
 ) {
 
     companion object {
@@ -304,6 +307,23 @@ class AccountRepository @Inject constructor(
     ): Long? {
         if (amount <= 0.0 || txnDao.existsBySmsBody(smsBody)) return null
         accountDao.findByIdOnce(accountId) ?: return null
+        val effectiveOverride = if (
+            isExpenseOverride == AccountTransaction.EXPENSE_AUTO &&
+            direction == AccountTransaction.DIRECTION_IN &&
+            AutoIncomeRuleMatcher.matchesAny(
+                rules = preferenceManager.autoIncomeRules.first(),
+                direction = direction,
+                category = category,
+                counterparty = counterparty,
+                smsBody = smsBody,
+                accountId = accountId,
+                transferId = null
+            )
+        ) {
+            AccountTransaction.EXPENSE_INCLUDED
+        } else {
+            isExpenseOverride
+        }
         return database.withTransaction {
             txnDao.insert(
                 AccountTransaction(
@@ -317,7 +337,7 @@ class AccountRepository @Inject constructor(
                     smsRecordId = smsRecordId,
                     smsBody = smsBody,
                     isManual = true,
-                    isExpenseOverride = isExpenseOverride
+                    isExpenseOverride = effectiveOverride
                 )
             )
         }
@@ -367,9 +387,23 @@ class AccountRepository @Inject constructor(
     suspend fun storeSingle(entry: LedgerEntry, smsBody: String, smsRecordId: Long?): Boolean {
         if (txnDao.existsBySmsBody(smsBody)) return false
         val account = resolveAccount(entry) ?: return false
+        val rules = preferenceManager.autoIncomeRules.first()
+        val markAsIncome = entry.direction == LedgerDirection.IN &&
+            AutoIncomeRuleMatcher.matchesAny(
+                rules = rules,
+                direction = AccountTransaction.DIRECTION_IN,
+                category = entry.category,
+                counterparty = entry.counterparty,
+                smsBody = smsBody,
+                accountId = account.id,
+                transferId = null
+            )
+        val entity = entry.toEntity(account.id, smsRecordId, smsBody).let { row ->
+            if (markAsIncome) row.copy(isExpenseOverride = AccountTransaction.EXPENSE_INCLUDED) else row
+        }
         database.withTransaction {
             checkAndInsertGapAdjustment(account.id, entry)
-            txnDao.insert(entry.toEntity(account.id, smsRecordId, smsBody))
+            txnDao.insert(entity)
         }
         return true
     }
@@ -926,6 +960,42 @@ class AccountRepository @Inject constructor(
 
     /** Soft-deleted (archived) accounts that can still be restored by the user. */
     fun observeArchived(): Flow<List<Account>> = accountDao.observeArchived()
+
+    fun observeActiveAccounts(): Flow<List<Account>> = accountDao.observeAll()
+
+    /**
+     * Retroactively marks existing unmarked incoming non-transfer transactions as Income
+     * if they match any enabled user-defined Auto-Income rule. Returns count of updated rows.
+     */
+    suspend fun applyAutoIncomeRulesToExisting(): Int {
+        val rules = preferenceManager.autoIncomeRules.first()
+            .filter { it.enabled && AutoIncomeRuleMatcher.hasCriteria(it) }
+        if (rules.isEmpty()) return 0
+
+        val candidates = txnDao.getAllOnce().filter { txn ->
+            txn.direction == AccountTransaction.DIRECTION_IN &&
+                txn.isExpenseOverride == AccountTransaction.EXPENSE_AUTO &&
+                txn.transferId == null &&
+                !txn.category.equals(com.finmagic.data.sms.parsers.TxnCategory.DIRECT_SET, ignoreCase = true) &&
+                AutoIncomeRuleMatcher.matchesAny(
+                    rules = rules,
+                    direction = txn.direction,
+                    category = txn.category,
+                    counterparty = txn.counterparty,
+                    smsBody = txn.smsBody,
+                    accountId = txn.accountId,
+                    transferId = txn.transferId
+                )
+        }
+        if (candidates.isEmpty()) return 0
+
+        database.withTransaction {
+            candidates.forEach { txn ->
+                txnDao.setExpenseOverride(txn.id, AccountTransaction.EXPENSE_INCLUDED)
+            }
+        }
+        return candidates.size
+    }
 
     fun observeSmsCount(): Flow<Int> = smsRecordDao.getSmsCount()
 

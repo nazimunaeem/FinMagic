@@ -61,7 +61,9 @@ object PaymentSmsParser {
         // bKash to Card Payment
         bkashCardPaymentPattern.find(body)?.let { match ->
             val bankName = when {
-                match.groupValues[2].contains("CITY", ignoreCase = true) -> "City Bank"
+                match.groupValues[2].contains("CITY", ignoreCase = true) ||
+                    match.groupValues[2].equals("VISA", ignoreCase = true) ||
+                    match.groupValues[2].equals("AMEX", ignoreCase = true) -> "City Bank"
                 match.groupValues[2].contains("EBL", ignoreCase = true) -> "EBL"
                 match.groupValues[2].contains("BRAC", ignoreCase = true) -> "BRAC Bank"
                 else -> match.groupValues[2]
@@ -113,13 +115,18 @@ object PaymentSmsParser {
         )
     }
 
-    /** Last 3-4 digits of a masked card number: "376***945"→"945", "376948*****2945"→"2945". */
+    /** Last 3-4 digits of a masked card number: "376***945"→"945", "376948*****2945"→"2945", "3769-48XX-XXX2-945"→"945". */
     private fun extractCardTail(mask: String): String? {
-        val cleaned = mask.replace(Regex("""[^0-9*]"""), "")
+        val dashParts = mask.trim().split('-').map { it.trim() }.filter { it.isNotEmpty() }
+        if (dashParts.size > 1 && dashParts.dropLast(1).any { it.any { ch -> ch == '*' || ch == 'X' || ch == 'x' } }) {
+            val lastDigits = dashParts.last().filter { it.isDigit() }
+            if (lastDigits.length in 3..4) return lastDigits
+        }
+        val cleaned = mask.replace(Regex("""[Xx]"""), "*").replace(Regex("""[^0-9*]"""), "")
         // Try to get digits after stars first
         Regex("""\*+(\d+)$""").find(cleaned)?.groupValues?.get(1)?.let { return it }
         // Fallback to last digits
-        return Regex("""(\d+)$""").find(cleaned)?.groupValues?.get(1)?.let { 
+        return Regex("""(\d+)$""").find(cleaned)?.groupValues?.get(1)?.let {
             if (it.length > 4) it.takeLast(4) else it
         }
     }

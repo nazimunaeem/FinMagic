@@ -233,4 +233,143 @@ class CardOutstandingTest {
         // 10,000 anchor - 8,000 Nov spend = 2,000 at Oct 31 (instead of 50,000)
         assertEquals(2_000.0, octNoBills, 0.01)
     }
+
+    @Test
+    fun usdBillsPaymentsAndAnchorsConvertUsingConfiguredRate() {
+        val rate = 125.0
+        val stmtTime = ts(2026, Calendar.MARCH, 5)
+        val payTime = ts(2026, Calendar.MARCH, 10)
+        val now = ts(2026, Calendar.MARCH, 20)
+
+        val usdCard = CreditCard(
+            id = 3L,
+            bankName = "City Bank",
+            cardLast4 = "9876",
+            cardNickname = "City USD",
+            creditLimit = 2_000.0,
+            creditLimitCurrency = "USD"
+        )
+        val usdBill = BillWithCard(
+            billId = 30L,
+            cardId = 3L,
+            bankName = "City Bank",
+            cardLast4 = "9876",
+            cardNickname = "City USD",
+            billPeriod = "Mar 2026",
+            totalDue = 400.0,
+            minDue = 25.0,
+            dueDate = "25/03/2026",
+            isPaid = false,
+            isSuperseded = false,
+            paidAmount = 100.0,
+            paidAt = payTime,
+            paidViaSms = true,
+            smsBody = null,
+            currency = "USD",
+            detectedAt = stmtTime
+        )
+        val usdSmsPay = CardPayment(
+            id = 2L,
+            cardTail = "9876",
+            amountBdt = 0.0,
+            amountUsd = 100.0,
+            paidAt = payTime,
+            smsBody = "payment:usd"
+        )
+
+        // Remaining bill = $300 -> 300 * 125 = 37,500 BDT (USD SMS payment already absorbed into paidAmount)
+        val outstandingBdt = CardRepository.computeCardOutstanding(
+            card = usdCard,
+            cardBills = listOf(usdBill),
+            allCardTxns = emptyList(),
+            allPayments = listOf(usdSmsPay),
+            nowMillis = now,
+            usdToBdtRate = rate
+        )
+        assertEquals(37_500.0, outstandingBdt, 0.01)
+        assertEquals(300.0, CardRepository.fromBdt(outstandingBdt, usdCard.creditLimitCurrency, rate), 0.01)
+
+        // Anchored USD card ($500 anchor -> 62,500 BDT), minus $100 payment (12,500 BDT) -> 50,000 BDT / $400
+        val anchorTime = ts(2026, Calendar.MARCH, 8)
+        val anchoredUsdCard = usdCard.copy(outstandingAnchor = 500.0, outstandingAnchorAt = anchorTime)
+        val anchoredBdt = CardRepository.computeCardOutstanding(
+            card = anchoredUsdCard,
+            cardBills = emptyList(),
+            allCardTxns = emptyList(),
+            allPayments = listOf(usdSmsPay),
+            nowMillis = now,
+            usdToBdtRate = rate
+        )
+        assertEquals(50_000.0, anchoredBdt, 0.01)
+        assertEquals(400.0, CardRepository.fromBdt(anchoredBdt, anchoredUsdCard.creditLimitCurrency, rate), 0.01)
+    }
+
+    @Test
+    fun mixedBdtAndUsdBillsDoNotCrossDeductSmsAbsorbedPayments() {
+        val rate = 125.0
+        val stmtTime = ts(2026, Calendar.MARCH, 5)
+        val payTime = ts(2026, Calendar.MARCH, 10)
+        val now = ts(2026, Calendar.MARCH, 20)
+
+        val dualCard = card(id = 4L).copy(cardLast4 = "5555")
+        val bdtBill = BillWithCard(
+            billId = 41L,
+            cardId = 4L,
+            bankName = "City Bank",
+            cardLast4 = "5555",
+            cardNickname = "Dual Card",
+            billPeriod = "Mar 2026",
+            totalDue = 20_000.0,
+            minDue = 1_000.0,
+            dueDate = "25/03/2026",
+            isPaid = false,
+            isSuperseded = false,
+            paidAmount = 5_000.0,
+            paidAt = payTime,
+            paidViaSms = true,
+            smsBody = null,
+            currency = "BDT",
+            detectedAt = stmtTime
+        )
+        val usdBill = BillWithCard(
+            billId = 42L,
+            cardId = 4L,
+            bankName = "City Bank",
+            cardLast4 = "5555",
+            cardNickname = "Dual Card",
+            billPeriod = "Mar 2026",
+            totalDue = 200.0,
+            minDue = 20.0,
+            dueDate = "25/03/2026",
+            isPaid = false,
+            isSuperseded = false,
+            paidAmount = 50.0,
+            paidAt = payTime,
+            paidViaSms = true,
+            smsBody = null,
+            currency = "USD",
+            detectedAt = stmtTime
+        )
+        // Single combined SMS payment matching the two absorbed bill payments (5,000 BDT + $50)
+        val combinedPay = CardPayment(
+            id = 9L,
+            cardTail = "5555",
+            amountBdt = 5_000.0,
+            amountUsd = 50.0,
+            paidAt = payTime,
+            smsBody = "payment:combined"
+        )
+
+        // Expected: (20,000 - 5,000) + (200 - 50) * 125 = 15,000 + 18,750 = 33,750 BDT
+        val outstanding = CardRepository.computeCardOutstanding(
+            card = dualCard,
+            cardBills = listOf(bdtBill, usdBill),
+            allCardTxns = emptyList(),
+            allPayments = listOf(combinedPay),
+            nowMillis = now,
+            usdToBdtRate = rate
+        )
+        assertEquals(33_750.0, outstanding, 0.01)
+    }
 }
+

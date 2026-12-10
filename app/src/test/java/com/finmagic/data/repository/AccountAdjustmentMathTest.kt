@@ -64,7 +64,7 @@ class AccountAdjustmentMathTest {
             )
         )
 
-        assertEquals(550.0, AccountRepository.ledgerBalance(txns), 0.01)
-        assertEquals(150.0, AccountRepository.calculateAdjustmentDelta(700.0, txns), 0.01)
+        assertEquals(800.0, AccountRepository.ledgerBalance(txns), 0.01)
+        assertEquals(-100.0, AccountRepository.calculateAdjustmentDelta(700.0, txns), 0.01)
     }
 }

@@ -31,7 +31,7 @@ object BankSmsParser {
     // Matches both "AMEX Bill …" and "VISA Bill …" statements.
     private val cityBankAmexPattern = Regex(
         """(AMEX|VISA)[\s\u00A0]*Bill[\s\u00A0]*(\w+'?\d{2,4}|\w+)[\s\u00A0]*(?:Total[\s\u00A0]*Due|Total[\s\u00A0]*Outstanding|Bill[\s\u00A0]*Outstanding|Outstanding)[\s\u00A0]*:?[\s\u00A0]*(?:\n|[\s\u00A0])*(BDT|Tk|TK|৳|\$|USD)?[\s\u00A0]*([\d,]+\.?\d*)[\s\u00A0]+""" +
-        """Min[\s\u00A0]*Due[\s\u00A0]*:?[\s\u00A0]*(?:\n|[\s\u00A0])*(?:BDT|Tk|TK|৳|\$|USD)?[\s\u00A0]*([\d,]+\.?\d*)[\s\u00A0]*CARD[\s\u00A0]*:?[\s\u00A0]*(?:[0-9*]{3,12}|\*{2,10})(\d{3,4})[\s\u00A0]*""" +
+        """Min[\s\u00A0]*Due[\s\u00A0]*:?[\s\u00A0]*(?:\n|[\s\u00A0])*(?:BDT|Tk|TK|৳|\$|USD)?[\s\u00A0]*([\d,]+\.?\d*)[\s\u00A0]*CARD[\s\u00A0]*:?[\s\u00A0]*(?:[0-9]{1,8}\*+|\*{2,10})(\d{3,4})[\s\u00A0]*""" +
         """(?:Client[\s\u00A0]*ID[\s\u00A0]*:?[\s\u00A0]*(\d+)[\s\u00A0]*)?(?:Pay[\s\u00A0]*by[\s\u00A0]*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}[-/.]\w{3}[-/.]\d{2,4}))?""",
         RegexOption.IGNORE_CASE
     )

@@ -488,8 +488,10 @@ fun AdjustCashBalanceDialog(
     includeInTotal: Boolean? = null,
     onSetIncludeInTotal: ((Boolean) -> Unit)? = null
 ) {
-    var targetText by remember { mutableStateOf(String.format(Locale.US, "%.2f", currentBalance)) }
-    val targetAmount = targetText.replace(",", "").toDoubleOrNull()
+    var targetExpr by remember {
+        mutableStateOf(CashCalculatorEngine.formatResult(currentBalance.coerceAtLeast(0.0)))
+    }
+    val targetAmount = remember(targetExpr) { CashCalculatorEngine.evaluate(targetExpr) }
     val diff = targetAmount?.minus(currentBalance)
 
     AlertDialog(
@@ -505,13 +507,11 @@ fun AdjustCashBalanceDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
-                    value = targetText,
-                    onValueChange = { targetText = it },
-                    label = { Text("New Balance (৳)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth()
+                CashT9CalculatorInput(
+                    expression = targetExpr,
+                    onExpressionChange = { targetExpr = it },
+                    allowZero = true,
+                    label = "New Balance (৳)"
                 )
                 if (diff != null && kotlin.math.abs(diff) >= 0.01) {
                     val sign = if (diff > 0) "+" else "−"

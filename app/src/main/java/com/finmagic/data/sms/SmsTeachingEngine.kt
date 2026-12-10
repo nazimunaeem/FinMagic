@@ -209,6 +209,7 @@ class SmsTeachingEngine @Inject constructor(
                     direction = LedgerDirection.OUT,
                     amount = amount,
                     occurredAt = extracted.date ?: record.timestamp,
+                    category = com.finmagic.data.sms.parsers.TxnCategory.ATM,
                     balanceAfter = extracted.balance
                 )
                 val txnId = accountRepository.storeAtmWithdraw(entry, record.body, record.id)
@@ -227,6 +228,7 @@ class SmsTeachingEngine @Inject constructor(
                     direction = LedgerDirection.OUT,
                     amount = amount,
                     occurredAt = extracted.date ?: record.timestamp,
+                    category = com.finmagic.data.sms.parsers.TxnCategory.FUND_TRANSFER,
                     balanceAfter = extracted.balance
                 )
                 val toEntry = LedgerEntry(
@@ -236,6 +238,7 @@ class SmsTeachingEngine @Inject constructor(
                     direction = LedgerDirection.IN,
                     amount = amount,
                     occurredAt = extracted.date ?: record.timestamp,
+                    category = com.finmagic.data.sms.parsers.TxnCategory.RECEIVED,
                     balanceAfter = extracted.balance
                 )
                 val txnId = accountRepository.storeTransferPair(fromEntry, toEntry, record.body, record.id)

@@ -3,6 +3,7 @@ package com.finmagic.ui.creditcards
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.finmagic.data.local.PreferenceManager
 import com.finmagic.data.local.dao.CardTransactionDao
 import com.finmagic.data.local.entity.BillWithCard
 import com.finmagic.data.local.entity.CardTransaction
@@ -168,6 +169,7 @@ internal fun billMatchesPeriod(
 data class CardWithStats(
     val card: CreditCard,
     val outstandingAmount: Double = 0.0,
+    val outstandingBdt: Double = 0.0,
     val billedByCurrency: Map<String, Double> = emptyMap(),
     val paidByCurrency: Map<String, Double> = emptyMap(),
     val paidSoFarByCurrency: Map<String, Double> = emptyMap(),
@@ -238,7 +240,8 @@ class CreditCardsViewModel @Inject constructor(
     application: Application,
     private val billRepository: BillRepository,
     private val cardRepository: CardRepository,
-    private val cardTransactionDao: CardTransactionDao
+    private val cardTransactionDao: CardTransactionDao,
+    private val preferenceManager: PreferenceManager
 ) : AndroidViewModel(application) {
 
     private val nowCal = Calendar.getInstance()
@@ -307,9 +310,10 @@ class CreditCardsViewModel @Inject constructor(
 
             combine(
                 baseDataFlow,
+                preferenceManager.usdToBdtRate,
                 _periodMode,
                 _selectedPeriod
-            ) { data, mode, (selYear, selMonth) ->
+            ) { data, usdToBdtRate, mode, (selYear, selMonth) ->
                 withContext(Dispatchers.Default) {
                     val allBills = data.allBills
                     val count = data.unpaidCount
@@ -408,11 +412,17 @@ class CreditCardsViewModel @Inject constructor(
                         val matchingTxns = allCardTxns.filter { tx ->
                             tx.belongsTo(card) && matchesPeriod(tx.occurredAt, mode, selYear, selMonth)
                         }
-                        val outstanding = CardRepository.computeCardOutstanding(
+                        val outstandingBdt = CardRepository.computeCardOutstanding(
                             card = card,
                             cardBills = cardBills,
                             allCardTxns = allCardTxns,
-                            allPayments = allPayments
+                            allPayments = allPayments,
+                            usdToBdtRate = usdToBdtRate
+                        )
+                        val outstandingDisplay = CardRepository.fromBdt(
+                            outstandingBdt,
+                            card.creditLimitCurrency,
+                            usdToBdtRate
                         )
 
                         val paidBillsForCard = cardBills.filter { it.isPaid }
@@ -424,7 +434,8 @@ class CreditCardsViewModel @Inject constructor(
 
                         CardWithStats(
                             card = card,
-                            outstandingAmount = outstanding,
+                            outstandingAmount = outstandingDisplay,
+                            outstandingBdt = outstandingBdt,
                             billedByCurrency = periodBills
                                 .groupingBy { it.currency }
                                 .fold(0.0) { acc, b -> acc + b.totalDue },
@@ -443,14 +454,20 @@ class CreditCardsViewModel @Inject constructor(
                             unpaidBillCount = unpaid.size,
                             overdueBillCount = unpaid.count { it.dueStatus == DueStatus.OVERDUE },
                             totalPaid = paidBillsForCard.sumOf {
-                                if (it.paidAmount > 0.0) it.paidAmount else it.totalDue
+                                CardRepository.toBdt(
+                                    if (it.paidAmount > 0.0) it.paidAmount else it.totalDue,
+                                    it.currency,
+                                    usdToBdtRate
+                                )
                             },
-                            totalUnpaid = unpaid.sumOf { it.totalDue - it.paidAmount },
+                            totalUnpaid = unpaid.sumOf {
+                                CardRepository.toBdt(it.totalDue - it.paidAmount, it.currency, usdToBdtRate)
+                            },
                             nextUnpaidBill = sortBills(unpaid).firstOrNull()
                         )
                     }.sortedWith(
                         compareByDescending<CardWithStats> { it.overdueBillCount > 0 }
-                            .thenByDescending { it.outstandingAmount }
+                            .thenByDescending { it.outstandingBdt }
                             .thenByDescending { it.totalUnpaid }
                             .thenByDescending { it.transactionCount }
                     )

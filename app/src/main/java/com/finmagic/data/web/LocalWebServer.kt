@@ -445,6 +445,7 @@ class LocalWebServer @Inject constructor(
         val cardPayments = cardPaymentDao.observeAllPayments().first()
         val expenseCategories = preferenceManager.cashExpenseCategories.first()
         val incomeCategories = preferenceManager.cashIncomeCategories.first()
+        val usdToBdtRate = preferenceManager.usdToBdtRate.first()
 
         val trailsByAccount = accounts.associate { acct ->
             val acctTxns = allTxnsByAccount[acct.id].orEmpty()
@@ -479,14 +480,27 @@ class LocalWebServer @Inject constructor(
 
         val cardDtos = cards.map { c ->
             val cardBills = bills.filter { it.cardId == c.id }
-            val cardUnpaid = unpaidBills.filter { it.cardId == c.id }
-                .sumOf { maxOf(0.0, it.totalDue - it.paidAmount) }
+            val cardUnpaidBdt = unpaidBills.filter { it.cardId == c.id }
+                .sumOf {
+                    CardRepository.toBdt(
+                        maxOf(0.0, it.totalDue - it.paidAmount),
+                        it.currency,
+                        usdToBdtRate
+                    )
+                }
+            val cardUnpaid = CardRepository.fromBdt(cardUnpaidBdt, c.creditLimitCurrency, usdToBdtRate)
             val cardUnpaidCount = unpaidBills.count { it.cardId == c.id }
-            val cardOutstanding = CardRepository.computeCardOutstanding(
+            val cardOutstandingBdt = CardRepository.computeCardOutstanding(
                 card = c,
                 cardBills = cardBills,
                 allCardTxns = allCardTxns,
-                allPayments = cardPayments
+                allPayments = cardPayments,
+                usdToBdtRate = usdToBdtRate
+            )
+            val cardOutstanding = CardRepository.fromBdt(
+                cardOutstandingBdt,
+                c.creditLimitCurrency,
+                usdToBdtRate
             )
             mapOf(
                 "id" to c.id,
@@ -497,19 +511,32 @@ class LocalWebServer @Inject constructor(
                 "creditLimit" to c.creditLimit,
                 "currency" to c.creditLimitCurrency,
                 "outstanding" to cardOutstanding,
+                "outstandingBdt" to cardOutstandingBdt,
                 "unpaidBillAmount" to cardUnpaid,
                 "unpaidCount" to cardUnpaidCount,
                 "hasOutstandingAnchor" to (c.outstandingAnchor != null)
             )
         }
 
-        val cardLiabilityTotal = cardDtos.sumOf { it["outstanding"] as Double }
+        val cardLiabilityTotal = cardDtos.sumOf { it["outstandingBdt"] as Double }
         val assetsTotal = accountDtos.filter {
             (it["includeInTotal"] as Boolean) && !(it["isLiability"] as Boolean)
-        }.sumOf { it["balance"] as Double }
+        }.sumOf {
+            CardRepository.toBdt(
+                it["balance"] as Double,
+                it["currency"] as String,
+                usdToBdtRate
+            )
+        }
         val accountLiabilitiesTotal = accountDtos.filter {
             (it["includeInTotal"] as Boolean) && (it["isLiability"] as Boolean)
-        }.sumOf { kotlin.math.abs(it["balance"] as Double) }
+        }.sumOf {
+            CardRepository.toBdt(
+                kotlin.math.abs(it["balance"] as Double),
+                it["currency"] as String,
+                usdToBdtRate
+            )
+        }
         val netWorth = assetsTotal - accountLiabilitiesTotal - cardLiabilityTotal
 
         val billDtos = (unpaidBills + paidBills).map { b ->

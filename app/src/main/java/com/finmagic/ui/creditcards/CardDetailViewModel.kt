@@ -150,15 +150,20 @@ class CardDetailViewModel @Inject constructor(
         card,
         _bills,
         cardTransactionDao.observeAll(),
-        cardPaymentDao.observeAllPayments()
-    ) { currentCard, bills, allTxns, allPayments ->
+        cardPaymentDao.observeAllPayments(),
+        preferenceManager.usdToBdtRate
+    ) { currentCard, bills, allTxns, allPayments, usdToBdtRate ->
         if (currentCard == null) 0.0
-        else CardRepository.computeCardOutstanding(
-            card = currentCard,
-            cardBills = bills,
-            allCardTxns = allTxns,
-            allPayments = allPayments
-        )
+        else {
+            val outstandingBdt = CardRepository.computeCardOutstanding(
+                card = currentCard,
+                cardBills = bills,
+                allCardTxns = allTxns,
+                allPayments = allPayments,
+                usdToBdtRate = usdToBdtRate
+            )
+            CardRepository.fromBdt(outstandingBdt, currentCard.creditLimitCurrency, usdToBdtRate)
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 
     fun setPeriodMode(mode: CardPeriodMode) {
