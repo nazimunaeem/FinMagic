@@ -138,11 +138,8 @@ class CardDetailViewModel @Inject constructor(
         card
     ) { allPayments, currentCard ->
         if (currentCard == null) emptyList()
-        else {
-            val tail3 = currentCard.cardLast4.takeLast(3)
-            allPayments.filter { payment ->
-                payment.cardTail.takeLast(3) == tail3
-            }
+        else allPayments.filter { payment ->
+            CardRepository.cardPaymentBelongsTo(payment, currentCard)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

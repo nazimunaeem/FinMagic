@@ -1,3 +1,10 @@
+## What's New in v2.2.0
+
+- **Credit Card Outstanding Sync Fix:** Fixed manual outstanding adjustment tracking so subsequent City Bank / Amex POS SMS purchases and manual SMS reviews accurately add to live card outstanding balances.
+- **Auto-Income Rules & USD/BDT Rate Persistence:** Restored preference storage, backup serialization, and ProGuard/R8 rules for user-defined auto-income rules and USD exchange rate configuration.
+
+---
+
 ## What's New in v2.1.0
 
 - **Fixed Monthly In/Out/Net & Carry-Over Calculation:** Carry amount now strictly follows `In - Out = Net = Next Month Carry` (positive carry adds to next month's `In`; negative net adds `|carry|` to next month's `Out`)

@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag name (optional; defaults to next FinMagic_v2.1.x)'
+        description: 'Release tag name (optional; defaults to next FinMagic_v2.2.x)'
         required: false
         type: string
 
@@ -83,7 +83,7 @@ jobs:
             TAG="${{ inputs.tag_name }}"
           else
             git fetch --tags --force >/dev/null 2>&1 || true
-            LATEST_TAG=$(git tag -l 'FinMagic_v2.1.*' | sort -V | tail -n 1)
+            LATEST_TAG=$(git tag -l 'FinMagic_v2.2.*' | sort -V | tail -n 1)
             if [[ -n "$LATEST_TAG" ]]; then
               LAST_PATCH="${LATEST_TAG##*.}"
               if [[ "$LAST_PATCH" =~ ^[0-9]+$ ]]; then
@@ -94,7 +94,7 @@ jobs:
             else
               NEXT_PATCH=0
             fi
-            TAG="FinMagic_v2.1.${NEXT_PATCH}"
+            TAG="FinMagic_v2.2.${NEXT_PATCH}"
           fi
           VERSION_NAME="${TAG#FinMagic_}"
           VERSION_NAME="${VERSION_NAME#finmagic_}"

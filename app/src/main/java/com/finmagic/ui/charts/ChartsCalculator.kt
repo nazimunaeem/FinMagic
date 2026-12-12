@@ -102,7 +102,8 @@ object ChartsCalculator {
         nowMillis: Long = System.currentTimeMillis(),
         cards: List<CreditCard> = emptyList(),
         cardTxns: List<CardTransaction> = emptyList(),
-        cardPayments: List<CardPayment> = emptyList()
+        cardPayments: List<CardPayment> = emptyList(),
+        usdToBdtRate: Double = CardRepository.DEFAULT_USD_TO_BDT_RATE
     ): Triple<Double, Double, Double> {
         val countedAccounts = accounts.filter { !it.isArchived && it.includeInTotal }
         var assets = 0.0
@@ -140,14 +141,15 @@ object ChartsCalculator {
                 allCardTxns = cardTxns,
                 allPayments = cardPayments,
                 asOfMillis = cutoffMillis,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                usdToBdtRate = usdToBdtRate
             )
         }
 
         val orphanBills = bills.filter { it.cardId !in cardIds }
         val orphanCardLiabilities = if (cutoffMillis >= todayStart) {
             orphanBills.filter { !it.isPaid && !it.isSuperseded }
-                .sumOf { max(0.0, it.totalDue - it.paidAmount) }
+                .sumOf { CardRepository.toBdt(max(0.0, it.totalDue - it.paidAmount), it.currency, usdToBdtRate) }
         } else {
             orphanBills
                 .filter { !it.isSuperseded && it.detectedAt <= cutoffMillis }
@@ -158,7 +160,7 @@ object ChartsCalculator {
                 }
                 .sumOf { bill ->
                     val paidAt = bill.paidAt
-                    when {
+                    val remaining = when {
                         !bill.isPaid -> {
                             val effectivePaid = if (paidAt != null && paidAt <= cutoffMillis) bill.paidAmount else 0.0
                             max(0.0, bill.totalDue - effectivePaid)
@@ -166,6 +168,7 @@ object ChartsCalculator {
                         paidAt != null && paidAt > cutoffMillis -> bill.totalDue
                         else -> 0.0
                     }
+                    CardRepository.toBdt(remaining, bill.currency, usdToBdtRate)
                 }
         }
 
@@ -280,7 +283,8 @@ object ChartsCalculator {
         cards: List<CreditCard> = emptyList(),
         cardTxns: List<CardTransaction> = emptyList(),
         cardPayments: List<CardPayment> = emptyList(),
-        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
+        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY,
+        usdToBdtRate: Double = CardRepository.DEFAULT_USD_TO_BDT_RATE
     ): List<NetAssetPoint> {
         val buckets = BillingCycle.daysInMonth(
             year = year,
@@ -297,7 +301,7 @@ object ChartsCalculator {
                 bucket.dayEndMillis
             }
             val (net, assets, liabilities) = computeNetAssetAt(
-                cutoff, accounts, txnsByAccount, bills, nowMillis, cards, cardTxns, cardPayments
+                cutoff, accounts, txnsByAccount, bills, nowMillis, cards, cardTxns, cardPayments, usdToBdtRate
             )
             NetAssetPoint(
                 label = bucket.shortLabel,
@@ -319,7 +323,8 @@ object ChartsCalculator {
         cards: List<CreditCard> = emptyList(),
         cardTxns: List<CardTransaction> = emptyList(),
         cardPayments: List<CardPayment> = emptyList(),
-        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
+        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY,
+        usdToBdtRate: Double = CardRepository.DEFAULT_USD_TO_BDT_RATE
     ): List<NetAssetPoint> {
         val (curYear, curMonth) = BillingCycle.monthForTimestamp(nowMillis, startOfMonthDay)
 
@@ -333,7 +338,7 @@ object ChartsCalculator {
         return (0..lastMonth).map { m ->
             val cutoff = if (year == curYear && m == curMonth) nowMillis else endOfMonth(year, m, startOfMonthDay)
             val (net, assets, liabilities) = computeNetAssetAt(
-                cutoff, accounts, txnsByAccount, bills, nowMillis, cards, cardTxns, cardPayments
+                cutoff, accounts, txnsByAccount, bills, nowMillis, cards, cardTxns, cardPayments, usdToBdtRate
             )
             val date = Calendar.getInstance().apply { set(year, m, 1) }.time
             NetAssetPoint(
@@ -355,7 +360,8 @@ object ChartsCalculator {
         cards: List<CreditCard> = emptyList(),
         cardTxns: List<CardTransaction> = emptyList(),
         cardPayments: List<CardPayment> = emptyList(),
-        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
+        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY,
+        usdToBdtRate: Double = CardRepository.DEFAULT_USD_TO_BDT_RATE
     ): List<NetAssetPoint> {
         val (curYear, _) = BillingCycle.monthForTimestamp(nowMillis, startOfMonthDay)
 
@@ -370,7 +376,7 @@ object ChartsCalculator {
         return (firstYear..curYear).map { y ->
             val cutoff = if (y == curYear) nowMillis else endOfYear(y, startOfMonthDay)
             val (net, assets, liabilities) = computeNetAssetAt(
-                cutoff, accounts, txnsByAccount, bills, nowMillis, cards, cardTxns, cardPayments
+                cutoff, accounts, txnsByAccount, bills, nowMillis, cards, cardTxns, cardPayments, usdToBdtRate
             )
             NetAssetPoint(
                 label = y.toString(),
@@ -577,7 +583,8 @@ object ChartsCalculator {
         accountTypes: List<AccountTypeConfig>,
         cards: List<CreditCard> = emptyList(),
         cardTxns: List<CardTransaction> = emptyList(),
-        cardPayments: List<CardPayment> = emptyList()
+        cardPayments: List<CardPayment> = emptyList(),
+        usdToBdtRate: Double = CardRepository.DEFAULT_USD_TO_BDT_RATE
     ): List<AllocationSlice> {
         val typeConfigMap = accountTypes.associateBy { it.name.trim().lowercase() }
         val grouped = accounts.filter { !it.isArchived && it.includeInTotal }
@@ -607,11 +614,12 @@ object ChartsCalculator {
                 card = card,
                 cardBills = billsByCard[card.id].orEmpty(),
                 allCardTxns = cardTxns,
-                allPayments = cardPayments
+                allPayments = cardPayments,
+                usdToBdtRate = usdToBdtRate
             )
         }
         val orphanCardLiability = bills.filter { it.cardId !in cardIds && !it.isPaid && !it.isSuperseded }
-            .sumOf { max(0.0, it.totalDue - it.paidAmount) }
+            .sumOf { CardRepository.toBdt(max(0.0, it.totalDue - it.paidAmount), it.currency, usdToBdtRate) }
         val cardLiability = knownCardLiability + orphanCardLiability
         if (cardLiability > 0.0) {
             slices.add(AllocationSlice(label = "Credit Cards", amount = cardLiability, isLiability = true))
@@ -631,7 +639,8 @@ object ChartsCalculator {
         nowMillis: Long = System.currentTimeMillis(),
         cards: List<CreditCard> = emptyList(),
         cardPayments: List<CardPayment> = emptyList(),
-        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
+        startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY,
+        usdToBdtRate: Double = CardRepository.DEFAULT_USD_TO_BDT_RATE
     ): PeriodComparisonSnapshot {
         val (curYear, curMonth) = BillingCycle.monthForTimestamp(nowMillis, startOfMonthDay)
 
@@ -648,7 +657,7 @@ object ChartsCalculator {
 
         val countedIds = accounts.filter { !it.isArchived && it.includeInTotal }.map { it.id }.toSet()
         val (netAsset, assets, liabilities) = computeNetAssetAt(
-            cutoff, accounts, txnsByAccount, bills, nowMillis, cards, allCardTxns, cardPayments
+            cutoff, accounts, txnsByAccount, bills, nowMillis, cards, allCardTxns, cardPayments, usdToBdtRate
         )
         val (income, expense) = computeCashflowTotals(start, rawEnd, countedIds, allAccountTxns, allCardTxns)
         val topCats = categoryMapForRange(start, rawEnd, countedIds, allAccountTxns, allCardTxns, showIncome = false)

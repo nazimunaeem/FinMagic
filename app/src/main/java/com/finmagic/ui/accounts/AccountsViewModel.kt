@@ -161,7 +161,8 @@ class AccountsViewModel @Inject constructor(
         val allBills: List<BillWithCard>,
         val cards: List<CreditCard>,
         val cardTxns: List<CardTransaction>,
-        val cardPayments: List<CardPayment>
+        val cardPayments: List<CardPayment>,
+        val usdToBdtRate: Double
     )
 
     val uiState: StateFlow<AccountsUiState> =
@@ -198,8 +199,9 @@ class AccountsViewModel @Inject constructor(
             val metaFlow = combine(
                 preferenceManager.allAccountTypes,
                 preferenceManager.customAccountTypes,
-                cardsActivityFlow
-            ) { allTypes, customTypes, cardData ->
+                cardsActivityFlow,
+                preferenceManager.usdToBdtRate
+            ) { allTypes, customTypes, cardData, usdToBdtRate ->
                 @Suppress("UNCHECKED_CAST")
                 TypesAndCardsBundle(
                     allTypes = allTypes,
@@ -207,7 +209,8 @@ class AccountsViewModel @Inject constructor(
                     allBills = cardData[0] as List<BillWithCard>,
                     cards = cardData[1] as List<CreditCard>,
                     cardTxns = cardData[2] as List<CardTransaction>,
-                    cardPayments = cardData[3] as List<CardPayment>
+                    cardPayments = cardData[3] as List<CardPayment>,
+                    usdToBdtRate = usdToBdtRate
                 )
             }
             combine(ledgerFlow, metaFlow) { ledger, meta ->
@@ -223,7 +226,8 @@ class AccountsViewModel @Inject constructor(
                     allBills = meta.allBills,
                     cards = meta.cards,
                     cardTxns = meta.cardTxns,
-                    cardPayments = meta.cardPayments
+                    cardPayments = meta.cardPayments,
+                    usdToBdtRate = meta.usdToBdtRate
                 )
 
                 val counted = snapshot.summaries.filter { it.account.includeInTotal }

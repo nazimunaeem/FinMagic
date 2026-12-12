@@ -33,36 +33,11 @@ enum class CardPeriodMode {
     YEAR
 }
 
-internal fun normalizeCardBank(name: String?): String {
-    val n = name?.trim()?.lowercase(Locale.US) ?: return ""
-    return when {
-        n.contains("eastern") || n.contains("ebl") -> "ebl"
-        n.contains("city") -> "city"
-        n.contains("brac") -> "brac"
-        n.contains("pubali") -> "pubali"
-        n.contains("prime") -> "prime"
-        n.contains("dbbl") || n.contains("dutch") -> "dbbl"
-        n.contains("aibl") || n.contains("arafah") -> "aibl"
-        n.contains("ibbl") || n.contains("islami") -> "ibbl"
-        n == "bank" || n == "card" || n == "unknown bank" -> ""
-        else -> n.replace("bank", "").trim()
-    }
-}
+internal fun normalizeCardBank(name: String?): String =
+    CardRepository.normalizeCardBank(name)
 
-internal fun CardTransaction.belongsTo(card: CreditCard): Boolean {
-    val txTail = cardTail.filter { it.isDigit() }
-    val cardDigits = card.cardLast4.filter { it.isDigit() }
-    if (txTail.isEmpty() || cardDigits.isEmpty()) return false
-    val tailMatches = if (txTail.length >= 4 && cardDigits.length >= 4) {
-        txTail.takeLast(4) == cardDigits.takeLast(4)
-    } else {
-        txTail.takeLast(3) == cardDigits.takeLast(3)
-    }
-    if (!tailMatches) return false
-    val txBank = normalizeCardBank(bankName)
-    val cardBank = normalizeCardBank(card.bankName)
-    return txBank.isEmpty() || cardBank.isEmpty() || txBank == cardBank
-}
+internal fun CardTransaction.belongsTo(card: CreditCard): Boolean =
+    CardRepository.cardTransactionBelongsTo(this, card)
 
 internal fun billYearMonth(bill: BillWithCard): Pair<Int, Int> {
     val periodFormats = listOf(

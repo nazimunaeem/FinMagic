@@ -724,4 +724,29 @@ class SmsClassifierTest {
         assertEquals(5000.0, payment.amountBdt, 0.01)
         assertEquals("EBL", payment.bankName)
     }
+
+    @Test
+    fun cityCardPurchase_parses24HourTimestampAndSpacedOrDottedCardMask() {
+        val dotted = classify(
+            "CITY AMEX",
+            "22:17 24-Jan-25\nTk. 450.00 has been purchased at GRAMEENPHONE\nCARD NO. 376***945\nBal Tk. 10,000.00"
+        )
+        assertTrue(dotted is SmsClassification.CardTxn)
+        val txn1 = dotted as SmsClassification.CardTxn
+        assertEquals("945", txn1.cardTail)
+        assertEquals(450.0, txn1.amount, 0.01)
+        assertEquals("City Bank (Amex)", txn1.bankName)
+        val cal1 = java.util.Calendar.getInstance().apply { timeInMillis = txn1.occurredAt!! }
+        assertEquals(2025, cal1.get(java.util.Calendar.YEAR))
+        assertEquals(22, cal1.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(17, cal1.get(java.util.Calendar.MINUTE))
+
+        val spaced = classify(
+            "+8801944400032",
+            "Tk. 1,250.00 purchased at AARONG\nCARD NO: 4748 **** 1267\nBal Tk. 50,000.00"
+        )
+        assertTrue(spaced is SmsClassification.CardTxn)
+        assertEquals("1267", (spaced as SmsClassification.CardTxn).cardTail)
+        assertEquals("City Bank (Visa)", spaced.bankName)
+    }
 }

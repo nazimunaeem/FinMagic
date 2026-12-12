@@ -151,13 +151,13 @@ private fun extractCandidates(smsTimestamp: Long, smsBody: String): SmsCandidate
     }
 
     dates.add("SMS time" to smsTimestamp)
-    val dateRegex = Regex("""(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})""")
+    val dateRegex = Regex("""\b(\d{1,2}[-/.](?:\d{1,2}|[A-Za-z]{3})[-/.]\d{2,4})\b""")
     dateRegex.findAll(smsBody).forEach { match ->
-        val parsed = try {
-            val fmt = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
-            fmt.parse(match.value)?.time
-        } catch (_: Exception) { null }
-        if (parsed != null) dates.add(match.value to parsed)
+        val dateOnly = SmsTeachingEngine.parseDate(match.groupValues[1])
+        if (dateOnly != null) {
+            val resolved = SmsTeachingEngine.resolveRecordOccurredAt(smsBody, smsTimestamp, match.groupValues[1])
+            dates.add(match.value to resolved)
+        }
     }
 
     val maskRegex = Regex("""(?:A/C|A/C#|Account|A/C\s*#?)\s*\*+[\d*]+""", RegexOption.IGNORE_CASE)
@@ -224,7 +224,9 @@ fun TeachSmsSheet(
             candidates.amounts.firstOrNull()?.second?.let { String.format(Locale.US, "%.2f", it) } ?: ""
         )
     }
-    var selectedDate by remember(record.id) { mutableStateOf(extracted.date ?: record.timestamp) }
+    var selectedDate by remember(record.id) {
+        mutableStateOf(SmsTeachingEngine.resolveRecordOccurredAt(record.body, record.timestamp))
+    }
     var counterparty by remember(record.id) { mutableStateOf(extracted.counterparty.orEmpty()) }
     var category by remember(record.id) { mutableStateOf("") }
     var saveRule by remember(record.id) { mutableStateOf(!record.isParsed) }

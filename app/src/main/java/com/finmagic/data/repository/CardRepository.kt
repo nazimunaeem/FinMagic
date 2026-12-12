@@ -161,7 +161,7 @@ class CardRepository @Inject constructor(
             val n = name?.trim()?.lowercase(Locale.US) ?: return ""
             return when {
                 n.contains("eastern") || n.contains("ebl") -> "ebl"
-                n.contains("city") -> "city"
+                n.contains("city") || n.contains("amex") || n.contains("american express") || n == "cbl" -> "city"
                 n.contains("brac") -> "brac"
                 n.contains("pubali") -> "pubali"
                 n.contains("prime") -> "prime"

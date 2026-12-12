@@ -159,6 +159,8 @@ class SmsTeachingEngine @Inject constructor(
     private suspend fun applyRule(rule: SmsTeachingRule, record: SmsRecord): Pair<Boolean, Long?> {
         // Extract fields using rule patterns if available, fall back to generic extraction
         val extracted = extractFieldsWithPatterns(rule, record.body)
+        val customDateToken = rule.datePattern?.let { extractByPattern(record.body, it, "date") }
+        val resolvedOccurredAt = resolveRecordOccurredAt(record.body, record.timestamp, customDateToken)
 
         return when (rule.action) {
             SmsTeachingRule.ACTION_IGNORE -> true to null
@@ -170,7 +172,7 @@ class SmsTeachingEngine @Inject constructor(
                     accountId = targetAccountId,
                     direction = AccountTransaction.DIRECTION_IN,
                     amount = amount,
-                    occurredAt = extracted.date ?: record.timestamp,
+                    occurredAt = resolvedOccurredAt,
                     category = rule.category ?: "Manual",
                     counterparty = extracted.counterparty ?: "Taught SMS",
                     smsBody = record.body,
@@ -187,7 +189,7 @@ class SmsTeachingEngine @Inject constructor(
                     accountId = targetAccountId,
                     direction = AccountTransaction.DIRECTION_OUT,
                     amount = amount,
-                    occurredAt = extracted.date ?: record.timestamp,
+                    occurredAt = resolvedOccurredAt,
                     category = rule.category ?: "Manual",
                     counterparty = extracted.counterparty ?: "Taught SMS",
                     smsBody = record.body,
@@ -208,7 +210,7 @@ class SmsTeachingEngine @Inject constructor(
                     accountMask = acct?.accountMask.orEmpty(),
                     direction = LedgerDirection.OUT,
                     amount = amount,
-                    occurredAt = extracted.date ?: record.timestamp,
+                    occurredAt = resolvedOccurredAt,
                     category = com.finmagic.data.sms.parsers.TxnCategory.ATM,
                     balanceAfter = extracted.balance
                 )
@@ -227,7 +229,7 @@ class SmsTeachingEngine @Inject constructor(
                     accountMask = acct?.accountMask.orEmpty(),
                     direction = LedgerDirection.OUT,
                     amount = amount,
-                    occurredAt = extracted.date ?: record.timestamp,
+                    occurredAt = resolvedOccurredAt,
                     category = com.finmagic.data.sms.parsers.TxnCategory.FUND_TRANSFER,
                     balanceAfter = extracted.balance
                 )
@@ -237,7 +239,7 @@ class SmsTeachingEngine @Inject constructor(
                     accountMask = "CASH",
                     direction = LedgerDirection.IN,
                     amount = amount,
-                    occurredAt = extracted.date ?: record.timestamp,
+                    occurredAt = resolvedOccurredAt,
                     category = com.finmagic.data.sms.parsers.TxnCategory.RECEIVED,
                     balanceAfter = extracted.balance
                 )
@@ -256,7 +258,7 @@ class SmsTeachingEngine @Inject constructor(
                         bankName = card.bankName,
                         merchant = extracted.counterparty?.takeIf { it.isNotBlank() } ?: "Card Spend",
                         amount = amount,
-                        occurredAt = extracted.date ?: record.timestamp,
+                        occurredAt = resolvedOccurredAt,
                         balanceAfter = extracted.balance,
                         category = rule.category?.takeIf { it.isNotBlank() },
                         smsBody = record.body
@@ -275,7 +277,7 @@ class SmsTeachingEngine @Inject constructor(
                         cardTail = card.cardLast4,
                         amountBdt = amount,
                         amountUsd = 0.0,
-                        paidAt = extracted.date ?: record.timestamp,
+                        paidAt = resolvedOccurredAt,
                         smsBody = record.body
                     )
                 )
@@ -286,7 +288,7 @@ class SmsTeachingEngine @Inject constructor(
                 val amount = extracted.amount ?: return false to null
                 val cardId = rule.cardId ?: return false to null
                 creditCardDao.getCardById(cardId) ?: return false to null
-                val whenMs = extracted.date ?: record.timestamp
+                val whenMs = resolvedOccurredAt
                 val dueDateStr = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date(whenMs))
                 val periodStr = SimpleDateFormat("MMMM yyyy", Locale.US).format(Date(whenMs))
                 val billId = billRepository.addBill(
@@ -308,7 +310,7 @@ class SmsTeachingEngine @Inject constructor(
                 val amount = extracted.amount ?: return false to null
                 val cardId = rule.cardId ?: return false to null
                 val card = creditCardDao.getCardById(cardId) ?: return false to null
-                val whenMs = extracted.date ?: record.timestamp
+                val whenMs = resolvedOccurredAt
                 val unpaid = billRepository.findActiveUnpaidBill(cardId, "BDT")
                 if (unpaid != null) {
                     billRepository.markAsPaid(unpaid.id, whenMs)
@@ -359,7 +361,7 @@ class SmsTeachingEngine @Inject constructor(
         
         /** Date extraction patterns */
         private val dateRegex = Regex(
-            """(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})""",
+            """\b(\d{1,2}[-/.](?:\d{1,2}|[A-Za-z]{3})[-/.]\d{2,4})\b""",
             RegexOption.IGNORE_CASE
         )
         
@@ -392,7 +394,8 @@ class SmsTeachingEngine @Inject constructor(
                 ?.replace(",", "")
                 ?.toDoubleOrNull()
                 
-            val date = dateRegex.find(body)?.value?.let { parseDate(it) }
+            val date = SmsDateParser.parseFirst(body)
+                ?: dateRegex.find(body)?.groupValues?.get(1)?.let { parseDate(it) }
             
             val balance = balanceRegex.find(body)?.groupValues?.get(1)
                 ?.replace(",", "")
@@ -404,25 +407,18 @@ class SmsTeachingEngine @Inject constructor(
             
             return ExtractedFields(amount, date, balance, accountMask, counterparty)
         }
-        
-        private fun parseDate(dateStr: String): Long? {
-            val formats = listOf(
-                "dd/MM/yyyy",
-                "dd-MM-yyyy",
-                "dd/MM/yy",
-                "dd-MM-yy",
-                "yyyy-MM-dd"
-            )
 
-            return formats.firstNotNullOfOrNull { format ->
-                try {
-                    val sdf = java.text.SimpleDateFormat(format, java.util.Locale.getDefault())
-                    sdf.parse(dateStr)?.time
-                } catch (e: Exception) {
-                    null
-                }
-            }
-        }
+        fun resolveRecordOccurredAt(
+            body: String,
+            recordTimestamp: Long,
+            customDateText: String? = null
+        ): Long = SmsDateParser.resolveOccurredAt(
+            body = body,
+            fallbackTimestamp = recordTimestamp,
+            customDateText = customDateText
+        )
+        
+        fun parseDate(dateStr: String): Long? = SmsDateParser.parseDateOnly(dateStr)
         
         /**
          * Extracts a value from body using a custom regex pattern.

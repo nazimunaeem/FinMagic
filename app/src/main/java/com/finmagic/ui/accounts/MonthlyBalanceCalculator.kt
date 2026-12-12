@@ -27,6 +27,11 @@ data class MonthlyLedgerSnapshot(
     val isCurrentMonth: Boolean
 )
 
+data class MonthlyCashflowTotals(
+    val monthIn: Double,
+    val monthOut: Double
+)
+
 /**
  * Pure calculator for the monthly Accounts / History header and per-account balances.
  *
@@ -36,6 +41,32 @@ data class MonthlyLedgerSnapshot(
  *   selected cycle's ending Net Worth consistently with [ChartsCalculator.computeNetAssetAt].
  */
 object MonthlyBalanceCalculator {
+
+    fun computeMonthlyCashflowTotals(
+        startMillis: Long,
+        endMillis: Long,
+        includedAccountIds: Set<Long>,
+        transactions: List<com.finmagic.data.local.dao.AccountTransactionWithAccount>,
+        cardTransactions: List<CardTransaction>
+    ): MonthlyCashflowTotals {
+        var monthIn = 0.0
+        var monthOut = 0.0
+        for (txn in transactions) {
+            if (txn.occurredAt < startMillis || txn.occurredAt >= endMillis) continue
+            if (txn.accountId !in includedAccountIds) continue
+            if (txn.category == TxnCategory.DIRECT_SET) continue
+            if (TxnCategory.countsAsIncome(txn.isExpenseOverride, txn.direction)) {
+                monthIn += txn.amount
+            } else if (TxnCategory.countsAsExpense(txn.isExpenseOverride, txn.direction, txn.category)) {
+                monthOut += txn.amount
+            }
+        }
+        for (cardTxn in cardTransactions) {
+            if (cardTxn.occurredAt < startMillis || cardTxn.occurredAt >= endMillis) continue
+            monthOut += cardTxn.amount
+        }
+        return MonthlyCashflowTotals(monthIn, monthOut)
+    }
 
     fun compute(
         selectedYear: Int,
@@ -48,7 +79,8 @@ object MonthlyBalanceCalculator {
         allBills: List<BillWithCard>,
         cards: List<CreditCard>,
         cardTxns: List<CardTransaction>,
-        cardPayments: List<CardPayment>
+        cardPayments: List<CardPayment>,
+        usdToBdtRate: Double = CardRepository.DEFAULT_USD_TO_BDT_RATE
     ): MonthlyLedgerSnapshot {
         val isCurrentOrFuture = nowMillis < monthEndMillis
 
@@ -68,7 +100,7 @@ object MonthlyBalanceCalculator {
             if (txn.category == TxnCategory.DIRECT_SET) continue
             if (TxnCategory.countsAsIncome(txn.isExpenseOverride, txn.direction)) {
                 monthIn += txn.amount
-            } else if (txn.direction == AccountTransaction.DIRECTION_OUT && txn.transferId == null) {
+            } else if (TxnCategory.countsAsExpense(txn.isExpenseOverride, txn.direction, txn.category)) {
                 monthOut += txn.amount
             }
         }
@@ -124,7 +156,8 @@ object MonthlyBalanceCalculator {
                 allCardTxns = cardTxns,
                 allPayments = cardPayments,
                 asOfMillis = selectedEndCutoff,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                usdToBdtRate = usdToBdtRate
             )
             CardOutstandingItem(
                 card = card,
@@ -147,7 +180,7 @@ object MonthlyBalanceCalculator {
         }.timeInMillis
         val orphanCardLiability = if (selectedEndCutoff >= todayStart) {
             orphanBills.filter { !it.isPaid && !it.isSuperseded }
-                .sumOf { max(0.0, it.totalDue - it.paidAmount) }
+                .sumOf { CardRepository.toBdt(max(0.0, it.totalDue - it.paidAmount), it.currency, usdToBdtRate) }
         } else {
             orphanBills
                 .filter { !it.isSuperseded && it.detectedAt <= selectedEndCutoff }
@@ -158,7 +191,7 @@ object MonthlyBalanceCalculator {
                 }
                 .sumOf { bill ->
                     val paidAt = bill.paidAt
-                    when {
+                    val remaining = when {
                         !bill.isPaid -> {
                             val effectivePaid = if (paidAt != null && paidAt <= selectedEndCutoff) bill.paidAmount else 0.0
                             max(0.0, bill.totalDue - effectivePaid)
@@ -166,6 +199,7 @@ object MonthlyBalanceCalculator {
                         paidAt != null && paidAt > selectedEndCutoff -> bill.totalDue
                         else -> 0.0
                     }
+                    CardRepository.toBdt(remaining, bill.currency, usdToBdtRate)
                 }
         }
 

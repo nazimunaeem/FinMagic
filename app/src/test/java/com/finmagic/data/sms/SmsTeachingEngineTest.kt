@@ -305,4 +305,47 @@ class SmsTeachingEngineTest {
         assertEquals(1200.00, SmsTeachingEngine.extractAmount(matched[0])!!, 0.01)
         assertEquals(3450.50, SmsTeachingEngine.extractAmount(matched[1])!!, 0.01)
     }
+
+    @Test
+    fun parseDate_twoDigitYearResolvesTo20xxNotYear0026() {
+        val parsed = SmsTeachingEngine.parseDate("09-12-26")
+        assertNotNull(parsed)
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = parsed!! }
+        assertEquals(2026, cal.get(java.util.Calendar.YEAR))
+        assertEquals(java.util.Calendar.DECEMBER, cal.get(java.util.Calendar.MONTH))
+        assertEquals(9, cal.get(java.util.Calendar.DAY_OF_MONTH))
+
+        val mmmParsed = SmsTeachingEngine.parseDate("09-Dec-26")
+        assertNotNull(mmmParsed)
+        val mmmCal = java.util.Calendar.getInstance().apply { timeInMillis = mmmParsed!! }
+        assertEquals(2026, mmmCal.get(java.util.Calendar.YEAR))
+        assertEquals(java.util.Calendar.DECEMBER, mmmCal.get(java.util.Calendar.MONTH))
+    }
+
+    @Test
+    fun resolveRecordOccurredAt_preservesTimeOnSameDayAndParses24HourTime() {
+        val arrivedAt = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 9, 15, 42, 18)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        // Date-only SMS arriving today must keep the arrival time instead of rewinding to midnight
+        val sameDayResolved = SmsTeachingEngine.resolveRecordOccurredAt(
+            body = "Tk. 650.00 purchased at CAFE on 09-12-26 CARD NO: 474***267",
+            recordTimestamp = arrivedAt
+        )
+        assertEquals(arrivedAt, sameDayResolved)
+
+        // 24-hour time + MMM-yy date parses exact hour & minute in 20xx
+        val explicit24h = SmsTeachingEngine.resolveRecordOccurredAt(
+            body = "22:17 24-Jan-25 \nTk. 2,127.29 purchased at MERCHANT \nCARD NO: 474***267",
+            recordTimestamp = arrivedAt
+        )
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = explicit24h }
+        assertEquals(2025, cal.get(java.util.Calendar.YEAR))
+        assertEquals(java.util.Calendar.JANUARY, cal.get(java.util.Calendar.MONTH))
+        assertEquals(24, cal.get(java.util.Calendar.DAY_OF_MONTH))
+        assertEquals(22, cal.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(17, cal.get(java.util.Calendar.MINUTE))
+    }
 }

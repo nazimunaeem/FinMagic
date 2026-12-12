@@ -5,6 +5,7 @@ import com.finmagic.data.local.entity.Account
 import com.finmagic.data.local.entity.AccountTransaction
 import com.finmagic.data.local.entity.CardTransaction
 import com.finmagic.data.sms.parsers.TxnCategory
+import com.finmagic.ui.accounts.MonthlyBalanceCalculator.computeMonthlyCashflowTotals
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

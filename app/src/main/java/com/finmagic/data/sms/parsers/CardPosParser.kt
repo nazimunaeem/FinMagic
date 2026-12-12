@@ -18,10 +18,13 @@ import java.util.Locale
 object CardPosParser {
 
     private val city = Regex(
-        """(?:Tk|TK|BDT)\.?\s*([\d,]+(?:\.\d+)?)\s+purchased\s+at\s+(\S+)""",
+        """(?:Tk|TK|BDT)\.?\s*([\d,]+(?:\.\d+)?)\s+(?:has\s+been\s+)?purchased\s+(?:at|from)\s+(\S+)""",
         RegexOption.IGNORE_CASE
     )
-    private val cityTail = Regex("""CARD\s*(?:NO)?\s*:?\s*([\dXx*\-]+)""", RegexOption.IGNORE_CASE)
+    private val cityTail = Regex(
+        """CARD(?:[ \t]*NO\.?)?[ \t]*[:#.]?[ \t]*([\dXx*\-]+(?:[ \t]+[\dXx*\-]+)*)""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val brac = Regex(
         """(?:BDT|aTK)\s*([\d,]+(?:\.\d+)?)\s+transacted\s+at\s+(.+?)\s+on\s+.+?using\s+Card#([\d*]+)""",
@@ -41,11 +44,15 @@ object CardPosParser {
 
     private val tailDigits = Regex("""(\d{3,4})$""")
 
-    private fun last4(raw: String?): String =
-        raw?.let { tailDigits.find(it)?.groupValues?.get(1) } ?: ""
+    private fun last4(raw: String?): String {
+        val compact = raw?.filter { !it.isWhitespace() } ?: return ""
+        return tailDigits.find(compact)?.groupValues?.get(1) ?: ""
+    }
 
     fun classify(sender: String?, body: String, smsTime: Long): SmsClassification.CardTxn? {
         if (LedgerText.looksLikeNoise(body)) return null
+
+        val resolvedTime = com.finmagic.data.sms.SmsDateParser.resolveOccurredAt(body, smsTime)
 
         // EBL card purchase ("EBL CARDS: Purchase txn BDT ...").
         eblCard.find(body)?.let { m ->
@@ -55,7 +62,7 @@ object CardPosParser {
                 cardTail = tail,
                 amount = amount,
                 merchant = m.groupValues[2].trim(),
-                occurredAt = LedgerText.parseOccurredAt(body) ?: smsTime,
+                occurredAt = resolvedTime,
                 balanceAfter = LedgerText.parseBalance(body),
                 bankName = Institutions.EBL
             )
@@ -69,7 +76,7 @@ object CardPosParser {
                 cardTail = tail,
                 amount = amount,
                 merchant = m.groupValues[2],
-                occurredAt = LedgerText.parseOccurredAt(body) ?: smsTime,
+                occurredAt = resolvedTime,
                 balanceAfter = LedgerText.parseBalance(body),
                 bankName = detectCityBankVariant(body, sender)
             )
@@ -82,7 +89,7 @@ object CardPosParser {
                 cardTail = last4(m.groupValues[3]),
                 amount = amount,
                 merchant = m.groupValues[2].trim(),
-                occurredAt = LedgerText.parseOccurredAt(body) ?: smsTime,
+                occurredAt = resolvedTime,
                 balanceAfter = LedgerText.parseBalance(body),
                 bankName = Institutions.BRAC
             )
@@ -95,7 +102,7 @@ object CardPosParser {
                 cardTail = last4(m.groupValues[3]),
                 amount = amount,
                 merchant = m.groupValues[2].trim(),
-                occurredAt = LedgerText.parseOccurredAt(body) ?: smsTime,
+                occurredAt = resolvedTime,
                 balanceAfter = LedgerText.parseBalance(body),
                 bankName = detectBank(sender)
             )

@@ -371,5 +371,107 @@ class CardOutstandingTest {
         )
         assertEquals(33_750.0, outstanding, 0.01)
     }
-}
 
+    @Test
+    fun cityBankPosSmsAndSameDayManualReviewUpdateAdjustedOutstanding() {
+        val anchorTime = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 9, 10, 0, 15)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val cityVisa = CreditCard(
+            id = 10L,
+            bankName = "City Bank (Visa)",
+            cardLast4 = "4267",
+            cardNickname = "City Visa",
+            creditLimit = 200_000.0,
+            outstandingAnchor = 10_000.0,
+            outstandingAnchorAt = anchorTime
+        )
+        val cityAmexManual = CreditCard(
+            id = 11L,
+            bankName = "Amex",
+            cardLast4 = "3945",
+            cardNickname = "City Amex",
+            creditLimit = 150_000.0,
+            outstandingAnchor = 5_000.0,
+            outstandingAnchorAt = anchorTime
+        )
+
+        // 1) Auto-parsed City POS arriving later same day (24-hour clock)
+        val laterSmsTime = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 9, 14, 30, 12)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val posVisaResult = com.finmagic.data.sms.SmsClassifier.classify(
+            "+8801944400032",
+            "14:30 09-Dec-26 \nTk. 1,200.00 purchased at AARONG \nCARD NO: 474***267 \nBal Tk. 188,800.00 \nCITY BANK",
+            laterSmsTime
+        ) as com.finmagic.data.sms.parsers.SmsClassification.CardTxn
+
+        // 2) Same-minute arrival where SMS text lacks seconds ("10:00 09-Dec-26") and device got SMS at 10:00:35
+        val sameMinuteArrival = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 9, 10, 0, 35)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val posAmexResult = com.finmagic.data.sms.SmsClassifier.classify(
+            "+8801944400032",
+            "10:00 09-Dec-26 \nTk. 450.00 purchased at GRAMEENPHONE.COM \nCARD NO. 376***945 \nBal Tk. 149,550.00",
+            sameMinuteArrival
+        ) as com.finmagic.data.sms.parsers.SmsClassification.CardTxn
+
+        // 3) Manual SMS review on same day for a date-only City POS SMS ("09-12-26")
+        val manualReviewOccurredAt = com.finmagic.data.sms.SmsTeachingEngine.resolveRecordOccurredAt(
+            body = "Tk. 800.00 purchased at SHWAPNO on 09-12-26 CARD NO: 474***267",
+            recordTimestamp = laterSmsTime
+        )
+
+        val cardTxns = listOf(
+            CardTransaction(
+                id = 1L,
+                cardTail = posVisaResult.cardTail,
+                bankName = posVisaResult.bankName ?: "Card",
+                merchant = posVisaResult.merchant ?: "POS",
+                amount = posVisaResult.amount,
+                occurredAt = posVisaResult.occurredAt ?: laterSmsTime,
+                smsBody = "pos_visa"
+            ),
+            CardTransaction(
+                id = 2L,
+                cardTail = posAmexResult.cardTail,
+                bankName = posAmexResult.bankName ?: "Card",
+                merchant = posAmexResult.merchant ?: "POS",
+                amount = posAmexResult.amount,
+                occurredAt = posAmexResult.occurredAt ?: sameMinuteArrival,
+                smsBody = "pos_amex"
+            ),
+            CardTransaction(
+                id = 3L,
+                cardTail = cityVisa.cardLast4,
+                bankName = cityVisa.bankName,
+                merchant = "SHWAPNO",
+                amount = 800.0,
+                occurredAt = manualReviewOccurredAt,
+                smsBody = "manual_review_pos"
+            )
+        )
+
+        val visaOutstanding = CardRepository.computeCardOutstanding(
+            card = cityVisa,
+            cardBills = emptyList(),
+            allCardTxns = cardTxns,
+            allPayments = emptyList()
+        )
+        // 10,000 + 1,200 + 800 = 12,000
+        assertEquals(12_000.0, visaOutstanding, 0.01)
+
+        val amexOutstanding = CardRepository.computeCardOutstanding(
+            card = cityAmexManual,
+            cardBills = emptyList(),
+            allCardTxns = cardTxns,
+            allPayments = emptyList()
+        )
+        // 5,000 + 450 = 5,450
+        assertEquals(5_450.0, amexOutstanding, 0.01)
+    }
+}

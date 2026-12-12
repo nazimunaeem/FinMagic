@@ -121,7 +121,8 @@ class ChartsViewModel @Inject constructor(
         val accountTypes: List<AccountTypeConfig>,
         val nicknames: Map<String, String>,
         val cards: List<CreditCard> = emptyList(),
-        val cardPayments: List<CardPayment> = emptyList()
+        val cardPayments: List<CardPayment> = emptyList(),
+        val usdToBdtRate: Double = com.finmagic.data.repository.CardRepository.DEFAULT_USD_TO_BDT_RATE
     )
 
     private data class SelectionState(
@@ -147,9 +148,13 @@ class ChartsViewModel @Inject constructor(
     }.combine(preferenceManager.categoryNicknames) { snapshot, nicknames ->
         snapshot.copy(nicknames = nicknames)
     }.combine(
-        combine(creditCardDao.getAllCards(), cardPaymentDao.observeAllPayments()) { c, p -> c to p }
-    ) { snapshot, (cards, payments) ->
-        snapshot.copy(cards = cards, cardPayments = payments)
+        combine(
+            creditCardDao.getAllCards(),
+            cardPaymentDao.observeAllPayments(),
+            preferenceManager.usdToBdtRate
+        ) { c, p, rate -> Triple(c, p, rate) }
+    ) { snapshot, (cards, payments, rate) ->
+        snapshot.copy(cards = cards, cardPayments = payments, usdToBdtRate = rate)
     }
 
     private val mainControlsFlow = combine(
@@ -198,15 +203,15 @@ class ChartsViewModel @Inject constructor(
         val primarySeries = when (sel.granularity) {
             ChartGranularity.DAILY -> ChartsCalculator.buildDailyNetAssetSeries(
                 sel.year, sel.month, db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments, startDay
+                db.cards, db.cardTxns, db.cardPayments, startDay, db.usdToBdtRate
             )
             ChartGranularity.MONTHLY -> ChartsCalculator.buildMonthlyNetAssetSeries(
                 sel.year, db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments, startDay
+                db.cards, db.cardTxns, db.cardPayments, startDay, db.usdToBdtRate
             )
             ChartGranularity.YEARLY -> ChartsCalculator.buildYearlyNetAssetSeries(
                 db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments, startDay
+                db.cards, db.cardTxns, db.cardPayments, startDay, db.usdToBdtRate
             )
         }
 
@@ -216,11 +221,11 @@ class ChartsViewModel @Inject constructor(
         } else when (sel.granularity) {
             ChartGranularity.DAILY -> ChartsCalculator.buildDailyNetAssetSeries(
                 prevY, prevM, db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments, startDay
+                db.cards, db.cardTxns, db.cardPayments, startDay, db.usdToBdtRate
             )
             ChartGranularity.MONTHLY -> ChartsCalculator.buildMonthlyNetAssetSeries(
                 sel.year - 1, db.accounts, txnsByAccount, db.bills, nowMillis,
-                db.cards, db.cardTxns, db.cardPayments, startDay
+                db.cards, db.cardTxns, db.cardPayments, startDay, db.usdToBdtRate
             )
             ChartGranularity.YEARLY -> emptyList()
         }
@@ -253,7 +258,7 @@ class ChartsViewModel @Inject constructor(
 
         val (liveNet, liveAssets, liveLiabilities) = ChartsCalculator.computeNetAssetAt(
             nowMillis, db.accounts, txnsByAccount, db.bills, nowMillis,
-            db.cards, db.cardTxns, db.cardPayments
+            db.cards, db.cardTxns, db.cardPayments, db.usdToBdtRate
         )
         val displayPoint = primarySeries.lastOrNull()
         val headlineNet = displayPoint?.netAsset ?: liveNet
@@ -265,14 +270,14 @@ class ChartsViewModel @Inject constructor(
                 val endPrevMonth = ChartsCalculator.endOfMonth(prevY, prevM, startDay)
                 ChartsCalculator.computeNetAssetAt(
                     endPrevMonth, db.accounts, txnsByAccount, db.bills, nowMillis,
-                    db.cards, db.cardTxns, db.cardPayments
+                    db.cards, db.cardTxns, db.cardPayments, db.usdToBdtRate
                 ).first
             }
             ChartGranularity.MONTHLY -> {
                 val endPrevYear = ChartsCalculator.endOfYear(sel.year - 1, startDay)
                 ChartsCalculator.computeNetAssetAt(
                     endPrevYear, db.accounts, txnsByAccount, db.bills, nowMillis,
-                    db.cards, db.cardTxns, db.cardPayments
+                    db.cards, db.cardTxns, db.cardPayments, db.usdToBdtRate
                 ).first
             }
             ChartGranularity.YEARLY -> {
@@ -335,7 +340,8 @@ class ChartsViewModel @Inject constructor(
             accountTypes = db.accountTypes,
             cards = db.cards,
             cardTxns = db.cardTxns,
-            cardPayments = db.cardPayments
+            cardPayments = db.cardPayments,
+            usdToBdtRate = db.usdToBdtRate
         )
 
         val earliestMillis = listOfNotNull(
@@ -359,7 +365,8 @@ class ChartsViewModel @Inject constructor(
             nowMillis = nowMillis,
             cards = db.cards,
             cardPayments = db.cardPayments,
-            startOfMonthDay = startDay
+            startOfMonthDay = startDay,
+            usdToBdtRate = db.usdToBdtRate
         )
         val snapshotB = ChartsCalculator.buildPeriodSnapshot(
             isYearly = sel.compareYearlyMode,
@@ -373,7 +380,8 @@ class ChartsViewModel @Inject constructor(
             nowMillis = nowMillis,
             cards = db.cards,
             cardPayments = db.cardPayments,
-            startOfMonthDay = startDay
+            startOfMonthDay = startDay,
+            usdToBdtRate = db.usdToBdtRate
         )
 
         ChartsUiState(

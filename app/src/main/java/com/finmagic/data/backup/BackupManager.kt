@@ -99,7 +99,7 @@ data class BackupDatabasePayload(
 
 data class FinMagicBackup(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
-    val appVersion: String = "2.1.0",
+    val appVersion: String = "2.2.0",
     val createdAt: Long = System.currentTimeMillis(),
     val balancesSnapshot: BackupBalancesSnapshot = BackupBalancesSnapshot(),
     val database: BackupDatabasePayload = BackupDatabasePayload(),
@@ -208,13 +208,17 @@ class BackupManager @Inject constructor(
                 cashExpenseCategories = safeList(rawPrefs.cashExpenseCategories),
                 cashIncomeCategories = safeList(rawPrefs.cashIncomeCategories),
                 recurringTemplates = safeList(rawPrefs.recurringTemplates),
+                autoIncomeRules = safeList(rawPrefs.autoIncomeRules),
                 customAccountTypes = safeList(rawPrefs.customAccountTypes),
                 webPortalPort = rawPrefs.webPortalPort.coerceIn(1024, 65535),
                 webPortalAutoStart = rawPrefs.webPortalAutoStart,
                 autoUpdateCheckEnabled = rawPrefs.autoUpdateCheckEnabled,
                 firstScanComplete = rawPrefs.firstScanComplete,
                 historySearchKeys = safeList(rawPrefs.historySearchKeys),
-                startOfMonthDay = com.finmagic.data.local.BillingCycle.sanitizeStartDay(rawPrefs.startOfMonthDay)
+                startOfMonthDay = com.finmagic.data.local.BillingCycle.sanitizeStartDay(rawPrefs.startOfMonthDay),
+                usdToBdtRate = finiteOrZero(rawPrefs.usdToBdtRate).let {
+                    if (it > 0.0) it else com.finmagic.data.repository.CardRepository.DEFAULT_USD_TO_BDT_RATE
+                }
             )
             return FinMagicBackup(
                 schemaVersion = raw.schemaVersion,
@@ -668,7 +672,7 @@ class BackupManager @Inject constructor(
     private fun resolveAppVersion(): String {
         return runCatching {
             val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            pInfo.versionName ?: "2.1.0"
-        }.getOrDefault("2.1.0")
+            pInfo.versionName ?: "2.2.0"
+        }.getOrDefault("2.2.0")
     }
 }

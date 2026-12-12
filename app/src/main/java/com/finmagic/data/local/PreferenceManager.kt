@@ -13,6 +13,15 @@ import javax.inject.Singleton
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
+data class AutoIncomeRule(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val name: String,
+    val keyword: String = "",
+    val category: String? = null,
+    val accountId: Long? = null,
+    val enabled: Boolean = true
+)
+
 data class RecurringTemplate(
     val kind: String,
     val title: String,
@@ -47,13 +56,15 @@ data class BackupPreferencesPayload(
     val cashExpenseCategories: List<String> = emptyList(),
     val cashIncomeCategories: List<String> = emptyList(),
     val recurringTemplates: List<RecurringTemplate> = emptyList(),
+    val autoIncomeRules: List<AutoIncomeRule> = emptyList(),
     val customAccountTypes: List<AccountTypeConfig> = emptyList(),
     val webPortalPort: Int = 8080,
     val webPortalAutoStart: Boolean = false,
     val autoUpdateCheckEnabled: Boolean = true,
     val firstScanComplete: Boolean = false,
     val historySearchKeys: List<String> = emptyList(),
-    val startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY
+    val startOfMonthDay: Int = BillingCycle.DEFAULT_START_DAY,
+    val usdToBdtRate: Double = com.finmagic.data.repository.CardRepository.DEFAULT_USD_TO_BDT_RATE
 )
 
 @Singleton
@@ -82,6 +93,8 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
     private val LAST_BACKUP_LABEL = stringPreferencesKey("last_backup_label")
     private val HISTORY_SEARCH_KEYS = stringSetPreferencesKey("history_search_keys")
     private val START_OF_MONTH_DAY = intPreferencesKey("start_of_month_day")
+    private val USD_TO_BDT_RATE = doublePreferencesKey("usd_to_bdt_rate")
+    private val AUTO_INCOME_RULES = stringSetPreferencesKey("auto_income_rules")
 
     val notificationsEnabled: Flow<Boolean> = context.dataStore.data.map { it[NOTIFICATIONS_ENABLED] ?: true }
     val alertRules: Flow<Set<String>> = context.dataStore.data.map {
@@ -357,6 +370,74 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
         context.dataStore.edit { it[START_OF_MONTH_DAY] = BillingCycle.sanitizeStartDay(day) }
     }
 
+    val usdToBdtRate: Flow<Double> = context.dataStore.data.map { prefs ->
+        val rate = prefs[USD_TO_BDT_RATE] ?: com.finmagic.data.repository.CardRepository.DEFAULT_USD_TO_BDT_RATE
+        if (rate.isFinite() && rate > 0.0) rate else com.finmagic.data.repository.CardRepository.DEFAULT_USD_TO_BDT_RATE
+    }
+
+    suspend fun setUsdToBdtRate(rate: Double) {
+        val safe = if (rate.isFinite() && rate > 0.0) rate else com.finmagic.data.repository.CardRepository.DEFAULT_USD_TO_BDT_RATE
+        context.dataStore.edit { it[USD_TO_BDT_RATE] = safe }
+    }
+
+    val autoIncomeRules: Flow<List<AutoIncomeRule>> = context.dataStore.data.map { prefs ->
+        (prefs[AUTO_INCOME_RULES] ?: emptySet()).mapNotNull { encoded ->
+            val parts = encoded.split("\u0001")
+            if (parts.size < 6) return@mapNotNull null
+            val id = parts[0].ifBlank { java.util.UUID.randomUUID().toString() }
+            val name = parts[1]
+            val keyword = parts[2]
+            val category = parts[3].ifBlank { null }
+            val accountId = parts[4].toLongOrNull()
+            val enabled = parts[5].toBooleanStrictOrNull() ?: true
+            AutoIncomeRule(id = id, name = name, keyword = keyword, category = category, accountId = accountId, enabled = enabled)
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    suspend fun addAutoIncomeRule(rule: AutoIncomeRule) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[AUTO_INCOME_RULES].orEmpty().toMutableSet()
+            current.removeIf { it.startsWith("${rule.id}\u0001") || it.substringAfter("\u0001").startsWith("${rule.name.trim()}\u0001") }
+            current.add(listOf(rule.id, rule.name.trim(), rule.keyword.trim(), rule.category ?: "", rule.accountId?.toString() ?: "", rule.enabled.toString()).joinToString("\u0001"))
+            prefs[AUTO_INCOME_RULES] = current
+        }
+    }
+
+    suspend fun toggleAutoIncomeRule(id: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[AUTO_INCOME_RULES].orEmpty().toMutableSet()
+            val updated = current.map { encoded ->
+                val parts = encoded.split("\u0001")
+                if (parts.isNotEmpty() && parts[0] == id && parts.size >= 6) {
+                    val newEnabled = !(parts[5].toBooleanStrictOrNull() ?: true)
+                    listOf(parts[0], parts[1], parts[2], parts[3], parts[4], newEnabled.toString()).joinToString("\u0001")
+                } else {
+                    encoded
+                }
+            }.toSet()
+            prefs[AUTO_INCOME_RULES] = updated
+        }
+    }
+
+    suspend fun deleteAutoIncomeRule(id: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[AUTO_INCOME_RULES].orEmpty().toMutableSet()
+            current.removeIf { encoded ->
+                val parts = encoded.split("\u0001")
+                parts.isNotEmpty() && parts[0] == id
+            }
+            prefs[AUTO_INCOME_RULES] = current
+        }
+    }
+
+    suspend fun setAutoIncomeRules(rules: List<AutoIncomeRule>) {
+        context.dataStore.edit { prefs ->
+            prefs[AUTO_INCOME_RULES] = rules.map { rule ->
+                listOf(rule.id, rule.name.trim(), rule.keyword.trim(), rule.category ?: "", rule.accountId?.toString() ?: "", rule.enabled.toString()).joinToString("\u0001")
+            }.toSet()
+        }
+    }
+
     suspend fun exportSnapshot(): BackupPreferencesPayload {
         return BackupPreferencesPayload(
             notificationsEnabled = notificationsEnabled.first(),
@@ -370,13 +451,15 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
             cashExpenseCategories = cashExpenseCategories.first(),
             cashIncomeCategories = cashIncomeCategories.first(),
             recurringTemplates = recurringTemplates.first(),
+            autoIncomeRules = autoIncomeRules.first(),
             customAccountTypes = customAccountTypes.first(),
             webPortalPort = webPortalPort.first(),
             webPortalAutoStart = webPortalAutoStart.first(),
             autoUpdateCheckEnabled = autoUpdateCheckEnabled.first(),
             firstScanComplete = isFirstScanComplete.first(),
             historySearchKeys = historySearchKeys.first(),
-            startOfMonthDay = startOfMonthDay.first()
+            startOfMonthDay = startOfMonthDay.first(),
+            usdToBdtRate = usdToBdtRate.first()
         )
     }
 
@@ -404,6 +487,9 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
             prefs[RECURRING_TEMPLATES] = payload.recurringTemplates.map { t ->
                 listOf(t.kind, t.title.trim(), t.amount.toString(), t.category ?: "", t.note ?: "").joinToString("\u0001")
             }.toSet()
+            prefs[AUTO_INCOME_RULES] = payload.autoIncomeRules.map { r ->
+                listOf(r.id, r.name.trim(), r.keyword.trim(), r.category ?: "", r.accountId?.toString() ?: "", r.enabled.toString()).joinToString("\u0001")
+            }.toSet()
             val builtInNames = com.finmagic.data.local.entity.Account.DEFAULT_TYPES.map { it.first.lowercase() }.toSet()
             prefs[CUSTOM_ACCOUNT_TYPES] = payload.customAccountTypes
                 .filter { it.name.isNotBlank() && it.name.trim().lowercase() !in builtInNames }
@@ -418,6 +504,7 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
                 .filter { it.isNotBlank() }
                 .toSet()
             prefs[START_OF_MONTH_DAY] = BillingCycle.sanitizeStartDay(payload.startOfMonthDay)
+            prefs[USD_TO_BDT_RATE] = if (payload.usdToBdtRate.isFinite() && payload.usdToBdtRate > 0.0) payload.usdToBdtRate else com.finmagic.data.repository.CardRepository.DEFAULT_USD_TO_BDT_RATE
         }
     }
 }
