@@ -69,9 +69,9 @@ class GitHubUpdateChecker @Inject constructor(
     val installedVersionName: String by lazy {
         try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            info.versionName ?: "2.2.0"
+            info.versionName ?: "2.3.0"
         } catch (_: Exception) {
-            "2.2.0"
+            "2.3.0"
         }
     }
 

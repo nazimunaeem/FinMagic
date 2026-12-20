@@ -1,3 +1,11 @@
+## What's New in v2.3.0
+
+- **Calculator Keypad in Cash Add Entry:** Moved the calculator keypad from Adjust Cash Balance into the Add Entry dialogs for Cash, and restored Adjust Cash Balance to a standard numeric field.
+- **No Auto-Clearing Bills from SMS:** Stopped SMS payment messages from auto-marking bills as cleared/paid, automatically reverted previously auto-cleared SMS bills while keeping manually paid bills intact, and kept incoming payment alerts visible under Payments Received.
+- **Accurate Card Outstanding Tracking:** Bill SMS statements no longer reset or re-adjust card outstanding. Outstanding now increases with card expenses and decreases only by full or partial payments made, keeping any remaining balance as outstanding.
+
+---
+
 ## What's New in v2.2.0
 
 - **Credit Card Outstanding Sync Fix:** Fixed manual outstanding adjustment tracking so subsequent City Bank / Amex POS SMS purchases and manual SMS reviews accurately add to live card outstanding balances.
