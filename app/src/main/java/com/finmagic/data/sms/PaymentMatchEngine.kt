@@ -36,28 +36,19 @@ class PaymentMatchEngine @Inject constructor(
     private val cardPaymentDao: CardPaymentDao
 ) {
 
+    /**
+     * SMS payment alerts are recorded in card_payments ("Payments Received") but no longer
+     * auto-clear bills because fuzzy tail matching can falsely mark unrelated bills paid.
+     * Running this also reverts any bills that were previously auto-cleared by SMS
+     * while leaving manually paid bills untouched.
+     */
     suspend fun applyUnappliedPayments(): Int {
-        val allPayments = cardPaymentDao.getAllPaymentsOnce()
-        if (allPayments.isEmpty()) return 0
-
-        val cards = cardDao.getAllCardsOnce()
-        if (cards.isEmpty()) return 0
-
-        var totalAppliedCount = 0
-
-        for (card in cards) {
-            val cardPayments = allPayments.filter { payment ->
-                isTailMatch(payment.cardTail, card.cardLast4)
-            }
-            if (cardPayments.isEmpty()) continue
-
-            val bdtApplied = applyPaymentsForCardAndCurrency(card, "BDT", cardPayments.filter { it.amountBdt > 0.0 })
-            val usdApplied = applyPaymentsForCardAndCurrency(card, "USD", cardPayments.filter { it.amountUsd > 0.0 })
-
-            totalAppliedCount += (bdtApplied + usdApplied)
+        val reverted = billDao.revertSmsPaidBills()
+        if (reverted > 0) {
+            cardPaymentDao.resetAllApplied()
+            billDao.markAllButLatestSuperseded()
         }
-
-        return totalAppliedCount
+        return 0
     }
 
     fun isTailMatch(paymentTail: String, cardLast4: String): Boolean {

@@ -27,6 +27,9 @@ interface CardPaymentDao {
     @Query("UPDATE card_payments SET appliedBillId = :billId WHERE id = :paymentId")
     suspend fun markApplied(paymentId: Long, billId: Long)
 
+    @Query("UPDATE card_payments SET appliedBillId = NULL WHERE appliedBillId IS NOT NULL")
+    suspend fun resetAllApplied()
+
     @Query("SELECT COUNT(*) FROM card_payments")
     suspend fun countOnce(): Int
 

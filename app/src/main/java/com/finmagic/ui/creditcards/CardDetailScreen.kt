@@ -931,7 +931,7 @@ fun EditCardDialog(
                             if (card.outstandingAnchor != null) {
                                 "Manual baseline active. Future card spend adds & payments subtract automatically."
                             } else {
-                                "Auto-calculated from unpaid bills & recent card spend."
+                                "Auto-calculated from card expenses minus payments. Bill SMS never changes it."
                             }
                         )
                     },

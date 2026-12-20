@@ -40,13 +40,11 @@ class PaymentMatchEngineTest {
     }
 
     @Test
-    fun paymentReceived_autoFlagsPaidToPreviousBill_andFlagsDownThisMonthBill() = runBlocking {
-        // Setup Card: City Bank Amex 2945 (tail 945)
+    fun paymentReceived_doesNotAutoClearBills_andKeepsPaymentRecord() = runBlocking {
         cardDao.cards.add(
-            CreditCard(id = 1, bankName = "City Bank (Amex)", cardLast4 = "2945")
+            CreditCard(id = 1, bankName = "EBL", cardLast4 = "2945")
         )
 
-        // July Bill: Total Due 10,000, statement date July 20, due Aug 15
         billDao.bills.add(
             Bill(
                 id = 101,
@@ -60,21 +58,6 @@ class PaymentMatchEngineTest {
             )
         )
 
-        // August Bill: Total Due 15,000 (10,000 old + 5,000 new), statement date Aug 20, due Sept 15
-        billDao.bills.add(
-            Bill(
-                id = 102,
-                cardId = 1,
-                billPeriod = "August 2026",
-                totalDue = 15000.0,
-                minDue = 1500.0,
-                dueDate = "15/09/2026",
-                detectedAt = dateToEpoch("20/08/2026"),
-                currency = "BDT"
-            )
-        )
-
-        // Payment: 10,000 BDT received on August 25
         cardPaymentDao.payments.add(
             CardPayment(
                 id = 1,
@@ -87,276 +70,88 @@ class PaymentMatchEngineTest {
         )
 
         val applied = engine.applyUnappliedPayments()
-        assertEquals(1, applied)
+        assertEquals(0, applied)
 
         val julyBill = billDao.bills.first { it.id == 101L }
-        val augustBill = billDao.bills.first { it.id == 102L }
+        assertFalse("Bill must NOT be auto-cleared from SMS", julyBill.isPaid)
+        assertEquals(0.0, julyBill.paidAmount, 0.01)
+        assertFalse(julyBill.paidViaSms)
 
-        // Previous bill (July) must be auto-flagged PAID
-        assertTrue("July bill should be marked as paid", julyBill.isPaid)
-        assertEquals(10000.0, julyBill.paidAmount, 0.01)
-        assertTrue(julyBill.paidViaSms)
-        assertFalse(julyBill.isSuperseded)
-
-        // Current month bill (August) must be flagged down (reduced by 10,000, remaining = 5,000)
-        assertFalse("August bill should NOT be marked as fully paid", augustBill.isPaid)
-        assertEquals(10000.0, augustBill.paidAmount, 0.01)
-        assertEquals(5000.0, augustBill.totalDue - augustBill.paidAmount, 0.01)
-        assertTrue(augustBill.paidViaSms)
-        assertFalse(augustBill.isSuperseded)
+        // Payment record stays available for Payments Received display
+        assertEquals(1, cardPaymentDao.payments.size)
+        assertEquals(10000.0, cardPaymentDao.payments.first().amountBdt, 0.01)
     }
 
     @Test
-    fun subsequentPayment_clearsRemainingOnThisMonthBill() = runBlocking {
-        cardDao.cards.add(
-            CreditCard(id = 1, bankName = "City Bank (Amex)", cardLast4 = "2945")
-        )
-
-        billDao.bills.add(
-            Bill(
-                id = 101,
-                cardId = 1,
-                billPeriod = "July 2026",
-                totalDue = 10000.0,
-                minDue = 1000.0,
-                dueDate = "15/08/2026",
-                detectedAt = dateToEpoch("20/07/2026"),
-                currency = "BDT"
-            )
-        )
-
-        billDao.bills.add(
-            Bill(
-                id = 102,
-                cardId = 1,
-                billPeriod = "August 2026",
-                totalDue = 15000.0,
-                minDue = 1500.0,
-                dueDate = "15/09/2026",
-                detectedAt = dateToEpoch("20/08/2026"),
-                currency = "BDT"
-            )
-        )
-
-        // Payment 1: 10,000 on Aug 25
-        cardPaymentDao.payments.add(
-            CardPayment(
-                id = 1,
-                cardTail = "945",
-                amountBdt = 10000.0,
-                amountUsd = 0.0,
-                paidAt = dateToEpoch("25/08/2026"),
-                smsBody = "25-AUG-26 Tk. 10,000.00 payment received"
-            )
-        )
-
-        // Payment 2: 5,000 on Sept 5
-        cardPaymentDao.payments.add(
-            CardPayment(
-                id = 2,
-                cardTail = "945",
-                amountBdt = 5000.0,
-                amountUsd = 0.0,
-                paidAt = dateToEpoch("05/09/2026"),
-                smsBody = "05-SEP-26 Tk. 5,000.00 payment received"
-            )
-        )
-
-        engine.applyUnappliedPayments()
-
-        val julyBill = billDao.bills.first { it.id == 101L }
-        val augustBill = billDao.bills.first { it.id == 102L }
-
-        assertTrue(julyBill.isPaid)
-        assertEquals(10000.0, julyBill.paidAmount, 0.01)
-
-        assertTrue("August bill should now be fully paid", augustBill.isPaid)
-        assertEquals(15000.0, augustBill.paidAmount, 0.01)
-        assertEquals(0.0, augustBill.totalDue - augustBill.paidAmount, 0.01)
-    }
-
-    @Test
-    fun partialPaymentBeforeStatement_andPaymentAfterStatement() = runBlocking {
-        cardDao.cards.add(
-            CreditCard(id = 1, bankName = "City Bank (Amex)", cardLast4 = "2945")
-        )
-
-        billDao.bills.add(
-            Bill(
-                id = 101,
-                cardId = 1,
-                billPeriod = "July 2026",
-                totalDue = 10000.0,
-                minDue = 1000.0,
-                dueDate = "15/08/2026",
-                detectedAt = dateToEpoch("20/07/2026"),
-                currency = "BDT"
-            )
-        )
-
-        // Payment 1: 4,000 on Aug 5 (before August statement cut on Aug 20)
-        cardPaymentDao.payments.add(
-            CardPayment(
-                id = 1,
-                cardTail = "945",
-                amountBdt = 4000.0,
-                amountUsd = 0.0,
-                paidAt = dateToEpoch("05/08/2026"),
-                smsBody = "05-AUG-26 Tk. 4,000.00 payment received"
-            )
-        )
-
-        // August Statement cut on Aug 20: 11,000 (6,000 remaining + 5,000 new)
-        billDao.bills.add(
-            Bill(
-                id = 102,
-                cardId = 1,
-                billPeriod = "August 2026",
-                totalDue = 11000.0,
-                minDue = 1100.0,
-                dueDate = "15/09/2026",
-                detectedAt = dateToEpoch("20/08/2026"),
-                currency = "BDT"
-            )
-        )
-
-        // Payment 2: 6,000 on Aug 25 (clears remaining July balance)
-        cardPaymentDao.payments.add(
-            CardPayment(
-                id = 2,
-                cardTail = "945",
-                amountBdt = 6000.0,
-                amountUsd = 0.0,
-                paidAt = dateToEpoch("25/08/2026"),
-                smsBody = "25-AUG-26 Tk. 6,000.00 payment received"
-            )
-        )
-
-        engine.applyUnappliedPayments()
-
-        val julyBill = billDao.bills.first { it.id == 101L }
-        val augustBill = billDao.bills.first { it.id == 102L }
-
-        // July bill was partially paid (4,000), then cleared by 6,000 -> full 10,000 paid!
-        assertTrue(julyBill.isPaid)
-        assertEquals(10000.0, julyBill.paidAmount, 0.01)
-
-        // August bill: received 6,000 credit from Payment 2 (Payment 1 was already in bank statement)
-        assertFalse(augustBill.isPaid)
-        assertEquals(6000.0, augustBill.paidAmount, 0.01)
-        assertEquals(5000.0, augustBill.totalDue - augustBill.paidAmount, 0.01)
-    }
-
-    @Test
-    fun singleLargePayment_clearsBothBills() = runBlocking {
-        cardDao.cards.add(
-            CreditCard(id = 1, bankName = "City Bank (Amex)", cardLast4 = "2945")
-        )
-
-        billDao.bills.add(
-            Bill(
-                id = 101,
-                cardId = 1,
-                billPeriod = "July 2026",
-                totalDue = 10000.0,
-                minDue = 1000.0,
-                dueDate = "15/08/2026",
-                detectedAt = dateToEpoch("20/07/2026"),
-                currency = "BDT"
-            )
-        )
-
-        billDao.bills.add(
-            Bill(
-                id = 102,
-                cardId = 1,
-                billPeriod = "August 2026",
-                totalDue = 15000.0,
-                minDue = 1500.0,
-                dueDate = "15/09/2026",
-                detectedAt = dateToEpoch("20/08/2026"),
-                currency = "BDT"
-            )
-        )
-
-        // Payment of full 15,000 on Aug 25
-        cardPaymentDao.payments.add(
-            CardPayment(
-                id = 1,
-                cardTail = "945",
-                amountBdt = 15000.0,
-                amountUsd = 0.0,
-                paidAt = dateToEpoch("25/08/2026"),
-                smsBody = "25-AUG-26 Tk. 15,000.00 payment received"
-            )
-        )
-
-        engine.applyUnappliedPayments()
-
-        val julyBill = billDao.bills.first { it.id == 101L }
-        val augustBill = billDao.bills.first { it.id == 102L }
-
-        assertTrue(julyBill.isPaid)
-        assertEquals(10000.0, julyBill.paidAmount, 0.01)
-
-        assertTrue(augustBill.isPaid)
-        assertEquals(15000.0, augustBill.paidAmount, 0.01)
-    }
-
-    @Test
-    fun multiCurrency_independentLedgers() = runBlocking {
+    fun previouslyAutoClearedSmsBills_areReverted_whileManualPaidBillsRemainPaid() = runBlocking {
         cardDao.cards.add(
             CreditCard(id = 1, bankName = "EBL", cardLast4 = "5428")
         )
 
+        // Falsely auto-cleared SMS bill
         billDao.bills.add(
             Bill(
-                id = 101,
+                id = 201,
                 cardId = 1,
                 billPeriod = "July 2026",
-                totalDue = 5000.0,
-                minDue = 500.0,
+                totalDue = 12000.0,
+                minDue = 1200.0,
                 dueDate = "15/08/2026",
                 detectedAt = dateToEpoch("20/07/2026"),
-                currency = "BDT"
+                currency = "BDT",
+                isPaid = true,
+                paidAmount = 12000.0,
+                paidAt = dateToEpoch("25/08/2026"),
+                paidViaSms = true
             )
         )
 
+        // Manually paid bill must stay paid
         billDao.bills.add(
             Bill(
-                id = 102,
+                id = 202,
                 cardId = 1,
-                billPeriod = "July 2026",
-                totalDue = 100.0,
-                minDue = 10.0,
-                dueDate = "15/08/2026",
-                detectedAt = dateToEpoch("20/07/2026"),
-                currency = "USD"
+                billPeriod = "June 2026",
+                totalDue = 8000.0,
+                minDue = 800.0,
+                dueDate = "15/07/2026",
+                detectedAt = dateToEpoch("20/06/2026"),
+                currency = "BDT",
+                isPaid = true,
+                paidAmount = 8000.0,
+                paidAt = dateToEpoch("10/07/2026"),
+                paidViaSms = false
             )
         )
 
-        // Payment: 5,000 BDT only
         cardPaymentDao.payments.add(
             CardPayment(
-                id = 1,
+                id = 10,
                 cardTail = "428",
-                amountBdt = 5000.0,
+                amountBdt = 12000.0,
                 amountUsd = 0.0,
-                paidAt = dateToEpoch("05/08/2026"),
-                smsBody = "05-AUG-26 Tk. 5,000.00 payment received"
+                paidAt = dateToEpoch("25/08/2026"),
+                appliedBillId = 201L,
+                smsBody = "payment received"
             )
         )
 
-        engine.applyUnappliedPayments()
+        val applied = engine.applyUnappliedPayments()
+        assertEquals(0, applied)
 
-        val bdtBill = billDao.bills.first { it.id == 101L }
-        val usdBill = billDao.bills.first { it.id == 102L }
+        val smsBill = billDao.bills.first { it.id == 201L }
+        assertFalse(smsBill.isPaid)
+        assertEquals(0.0, smsBill.paidAmount, 0.01)
+        assertEquals(null, smsBill.paidAt)
+        assertFalse(smsBill.paidViaSms)
 
-        assertTrue(bdtBill.isPaid)
-        assertEquals(5000.0, bdtBill.paidAmount, 0.01)
+        val manualBill = billDao.bills.first { it.id == 202L }
+        assertTrue(manualBill.isPaid)
+        assertEquals(8000.0, manualBill.paidAmount, 0.01)
 
-        assertFalse(usdBill.isPaid)
-        assertEquals(0.0, usdBill.paidAmount, 0.01)
+        // Payment record still exists, with appliedBillId cleared
+        assertEquals(1, cardPaymentDao.payments.size)
+        assertEquals(null, cardPaymentDao.payments.first().appliedBillId)
     }
 }
 
@@ -481,6 +276,23 @@ class FakeBillDao : BillDao {
         }
     }
 
+    override suspend fun revertSmsPaidBills(): Int {
+        var count = 0
+        for (idx in bills.indices) {
+            if (bills[idx].paidViaSms) {
+                bills[idx] = bills[idx].copy(
+                    isPaid = false,
+                    isSuperseded = false,
+                    paidAmount = 0.0,
+                    paidAt = null,
+                    paidViaSms = false
+                )
+                count++
+            }
+        }
+        return count
+    }
+
     override suspend fun applySmsPayment(billId: Long, amount: Double, paidAt: Long) {
         updatePaidAmount(billId, amount, paidAt)
     }
@@ -544,6 +356,14 @@ class FakeCardPaymentDao : CardPaymentDao {
         val idx = payments.indexOfFirst { it.id == paymentId }
         if (idx >= 0) {
             payments[idx] = payments[idx].copy(appliedBillId = billId)
+        }
+    }
+
+    override suspend fun resetAllApplied() {
+        for (idx in payments.indices) {
+            if (payments[idx].appliedBillId != null) {
+                payments[idx] = payments[idx].copy(appliedBillId = null)
+            }
         }
     }
 

@@ -90,6 +90,15 @@ class BillRepository @Inject constructor(
 
     suspend fun markAsUnpaid(billId: Long) = billDao.markAsUnpaid(billId)
 
+    suspend fun revertSmsPaidBills(): Int {
+        val reverted = billDao.revertSmsPaidBills()
+        if (reverted > 0) {
+            cardPaymentDao.resetAllApplied()
+            billDao.markAllButLatestSuperseded()
+        }
+        return reverted
+    }
+
     suspend fun updateBillDetails(billId: Long, totalDue: Double, minDue: Double, dueDate: String) =
         billDao.updateBillDetails(billId, totalDue, minDue, dueDate)
 

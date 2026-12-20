@@ -199,13 +199,48 @@ class CardRepository @Inject constructor(
             }
         }
 
+        private fun computeManualBillPaymentsBdt(
+            cardBills: List<BillWithCard>,
+            cardPayments: List<CardPayment>,
+            afterExclusive: Long,
+            upToInclusive: Long,
+            usdToBdtRate: Double
+        ): Double = cardBills
+            .filter { bill ->
+                !bill.paidViaSms &&
+                    bill.paidAt != null &&
+                    bill.paidAt > afterExclusive &&
+                    bill.paidAt <= upToInclusive &&
+                    bill.paidAmount > 0.0
+            }
+            .groupBy { it.paidAt!! to normalizedCurrency(it.currency) }
+            .entries
+            .sumOf { (key, billsAtTimestamp) ->
+                val paidAt = key.first
+                // Credit carryover sets the same paidAt on newer bills; earliest-detected
+                // bill holds the primary payment amount. Also avoid double-counting if
+                // a CardPayment row was inserted at the same time (e.g. taught SMS).
+                val primaryBill = billsAtTimestamp.minByOrNull { it.detectedAt }
+                val primaryBdt = primaryBill?.let {
+                    toBdt(it.paidAmount, it.currency, usdToBdtRate)
+                } ?: 0.0
+                val alreadyInCardPayments = cardPayments.any { p ->
+                    kotlin.math.abs(p.paidAt - paidAt) <= 60_000L &&
+                        kotlin.math.abs(paymentTotalBdt(p, usdToBdtRate) - primaryBdt) <= 1.0
+                }
+                if (alreadyInCardPayments) 0.0 else primaryBdt
+            }
+
         /**
-         * Computes live outstanding debt for a credit card in BDT (distinct from Bills):
+         * Computes live outstanding debt for a credit card in BDT (distinct from Bill SMS statements):
+         * - Bill SMS statements never reset or re-adjust outstanding.
          * - When [CreditCard.outstandingAnchor] is set, starts from that anchor (converted to BDT
          *   from [CreditCard.creditLimitCurrency]) at [CreditCard.outstandingAnchorAt], adds card
-         *   purchases after that timestamp, and subtracts card payments after that timestamp.
-         * - Otherwise, derives outstanding in BDT from unpaid active bills (BDT + converted USD) +
-         *   card purchases after the latest statement minus excess card payments after that statement.
+         *   expenses after that timestamp, and subtracts full/partial payments after that timestamp.
+         * - For historical cutoffs before [CreditCard.outstandingAnchorAt], walks backward from the
+         *   anchor using card expenses and payments in between.
+         * - When no anchor is set, computes strictly from card expenses minus full/partial payments
+         *   (SMS card payments and manual bill payments), leaving any remaining balance outstanding.
          */
         fun computeCardOutstanding(
             card: CreditCard,
@@ -213,96 +248,31 @@ class CardRepository @Inject constructor(
             allCardTxns: List<CardTransaction>,
             allPayments: List<CardPayment>,
             asOfMillis: Long = Long.MAX_VALUE,
-            nowMillis: Long = System.currentTimeMillis(),
+            @Suppress("UNUSED_PARAMETER") nowMillis: Long = System.currentTimeMillis(),
             usdToBdtRate: Double = DEFAULT_USD_TO_BDT_RATE
         ): Double {
             val cardTxns = allCardTxns.filter { it.occurredAt <= asOfMillis && cardTransactionBelongsTo(it, card) }
             val cardPayments = allPayments.filter { it.paidAt <= asOfMillis && cardPaymentBelongsTo(it, card) }
 
             val anchor = card.outstandingAnchor
-            if (anchor != null && card.outstandingAnchorAt <= asOfMillis) {
+            if (anchor != null) {
                 val anchorBdt = toBdt(anchor, card.creditLimitCurrency, usdToBdtRate)
-                val spendSinceAnchor = cardTxns
-                    .filter { it.occurredAt > card.outstandingAnchorAt }
-                    .sumOf { it.amount }
-                val smsPaidSinceAnchor = cardPayments
-                    .filter { it.paidAt > card.outstandingAnchorAt }
-                    .sumOf { paymentTotalBdt(it, usdToBdtRate) }
-                val limitCurrency = card.creditLimitCurrency.ifBlank { "BDT" }
-                val manualBillPaidSinceAnchor = cardBills
-                    .filter { bill ->
-                        !bill.paidViaSms &&
-                            bill.paidAt != null &&
-                            bill.paidAt > card.outstandingAnchorAt &&
-                            bill.paidAt <= asOfMillis &&
-                            bill.paidAmount > 0.0 &&
-                            (bill.currency.equals(limitCurrency, ignoreCase = true) ||
-                                bill.currency.equals("BDT", ignoreCase = true) ||
-                                bill.currency.equals("USD", ignoreCase = true))
-                    }
-                    .groupBy { it.paidAt!! }
-                    .entries
-                    .sumOf { (paidAt, billsAtTimestamp) ->
-                        // Credit carryover sets the same paidAt on newer bills; earliest-detected
-                        // bill holds the primary payment amount. Also avoid double-counting if
-                        // a CardPayment row was inserted at the same time (e.g. taught SMS).
-                        val primaryBill = billsAtTimestamp.minByOrNull { it.detectedAt }
-                        val primaryBdt = primaryBill?.let {
-                            toBdt(it.paidAmount, it.currency, usdToBdtRate)
-                        } ?: 0.0
-                        val alreadyInCardPayments = cardPayments.any { p ->
-                            kotlin.math.abs(p.paidAt - paidAt) <= 60_000L &&
-                                kotlin.math.abs(paymentTotalBdt(p, usdToBdtRate) - primaryBdt) <= 1.0
-                        }
-                        if (alreadyInCardPayments) 0.0 else primaryBdt
-                    }
-                return max(0.0, anchorBdt + spendSinceAnchor - smsPaidSinceAnchor - manualBillPaidSinceAnchor)
-            }
-
-            val todayStart = Calendar.getInstance().apply {
-                timeInMillis = nowMillis
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-
-            val activeBillsAtCutoff = if (asOfMillis >= todayStart) {
-                cardBills.filter { !it.isSuperseded }
-            } else {
-                // Historical statements carry forward unpaid balances into the next statement,
-                // so keep at most the latest non-superseded bill per currency as of cutoff.
-                cardBills
-                    .filter { !it.isSuperseded && it.detectedAt <= asOfMillis }
-                    .groupBy { normalizedCurrency(it.currency) }
-                    .values
-                    .mapNotNull { group ->
-                        group.maxWithOrNull(compareBy<BillWithCard>({ it.detectedAt }, { it.billId }))
-                    }
-            }
-
-            val unpaidBillRemaining = if (asOfMillis >= todayStart) {
-                activeBillsAtCutoff.filter { !it.isPaid }
-                    .sumOf { toBdt(max(0.0, it.totalDue - it.paidAmount), it.currency, usdToBdtRate) }
-            } else {
-                activeBillsAtCutoff.sumOf { bill ->
-                    val paidAt = bill.paidAt
-                    val remainingInCurrency = when {
-                        !bill.isPaid -> {
-                            val effectivePaid = if (paidAt != null && paidAt <= asOfMillis) bill.paidAmount else 0.0
-                            max(0.0, bill.totalDue - effectivePaid)
-                        }
-                        paidAt != null && paidAt > asOfMillis -> bill.totalDue
-                        else -> 0.0
-                    }
-                    toBdt(remainingInCurrency, bill.currency, usdToBdtRate)
-                }
-            }
-
-            val latestStatementAt = activeBillsAtCutoff.maxOfOrNull { it.detectedAt } ?: 0L
-            if (latestStatementAt <= 0L) {
-                if (anchor != null && asOfMillis < card.outstandingAnchorAt) {
-                    val anchorBdt = toBdt(anchor, card.creditLimitCurrency, usdToBdtRate)
+                if (card.outstandingAnchorAt <= asOfMillis) {
+                    val spendSinceAnchor = cardTxns
+                        .filter { it.occurredAt > card.outstandingAnchorAt }
+                        .sumOf { it.amount }
+                    val smsPaidSinceAnchor = cardPayments
+                        .filter { it.paidAt > card.outstandingAnchorAt }
+                        .sumOf { paymentTotalBdt(it, usdToBdtRate) }
+                    val manualBillPaidSinceAnchor = computeManualBillPaymentsBdt(
+                        cardBills = cardBills,
+                        cardPayments = cardPayments,
+                        afterExclusive = card.outstandingAnchorAt,
+                        upToInclusive = asOfMillis,
+                        usdToBdtRate = usdToBdtRate
+                    )
+                    return max(0.0, anchorBdt + spendSinceAnchor - smsPaidSinceAnchor - manualBillPaidSinceAnchor)
+                } else {
                     val spendBetween = allCardTxns
                         .filter {
                             it.occurredAt > asOfMillis &&
@@ -310,44 +280,31 @@ class CardRepository @Inject constructor(
                                 cardTransactionBelongsTo(it, card)
                         }
                         .sumOf { it.amount }
-                    val smsPaidBetween = allPayments
-                        .filter {
-                            it.paidAt > asOfMillis &&
-                                it.paidAt <= card.outstandingAnchorAt &&
-                                cardPaymentBelongsTo(it, card)
-                        }
+                    val allCardPaymentsForCard = allPayments.filter { cardPaymentBelongsTo(it, card) }
+                    val smsPaidBetween = allCardPaymentsForCard
+                        .filter { it.paidAt > asOfMillis && it.paidAt <= card.outstandingAnchorAt }
                         .sumOf { paymentTotalBdt(it, usdToBdtRate) }
-                    return max(0.0, anchorBdt - spendBetween + smsPaidBetween)
+                    val manualBillPaidBetween = computeManualBillPaymentsBdt(
+                        cardBills = cardBills,
+                        cardPayments = allCardPaymentsForCard,
+                        afterExclusive = asOfMillis,
+                        upToInclusive = card.outstandingAnchorAt,
+                        usdToBdtRate = usdToBdtRate
+                    )
+                    return max(0.0, anchorBdt - spendBetween + smsPaidBetween + manualBillPaidBetween)
                 }
-                val totalSpend = cardTxns.sumOf { it.amount }
-                val totalPaid = cardPayments.sumOf { paymentTotalBdt(it, usdToBdtRate) }
-                return max(0.0, totalSpend - totalPaid)
             }
 
-            val postStatementSpend = cardTxns
-                .filter { it.occurredAt > latestStatementAt }
-                .sumOf { it.amount }
-
-            val postStatementPayments = cardPayments
-                .filter { it.paidAt > latestStatementAt }
-                .sumOf { paymentTotalBdt(it, usdToBdtRate) }
-
-            val smsAbsorbedAfterStmt = activeBillsAtCutoff
-                .filter {
-                    it.paidViaSms &&
-                        it.paidAt != null &&
-                        it.paidAt > latestStatementAt &&
-                        it.paidAt <= asOfMillis
-                }
-                .groupBy { normalizedCurrency(it.currency) }
-                .values
-                .sumOf { sameCurrencyBills ->
-                    sameCurrencyBills.maxOfOrNull { toBdt(it.paidAmount, it.currency, usdToBdtRate) } ?: 0.0
-                }
-
-            val unabsorbedPostStmtPayments = max(0.0, postStatementPayments - smsAbsorbedAfterStmt)
-
-            return max(0.0, unpaidBillRemaining + postStatementSpend - unabsorbedPostStmtPayments)
+            val totalSpend = cardTxns.sumOf { it.amount }
+            val totalSmsPaid = cardPayments.sumOf { paymentTotalBdt(it, usdToBdtRate) }
+            val totalManualBillPaid = computeManualBillPaymentsBdt(
+                cardBills = cardBills,
+                cardPayments = cardPayments,
+                afterExclusive = Long.MIN_VALUE,
+                upToInclusive = asOfMillis,
+                usdToBdtRate = usdToBdtRate
+            )
+            return max(0.0, totalSpend - totalSmsPaid - totalManualBillPaid)
         }
     }
 }

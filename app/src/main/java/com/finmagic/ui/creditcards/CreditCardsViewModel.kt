@@ -230,6 +230,9 @@ class CreditCardsViewModel @Inject constructor(
     private var loadJob: kotlinx.coroutines.Job? = null
 
     init {
+        viewModelScope.launch {
+            billRepository.revertSmsPaidBills()
+        }
         loadData()
     }
 

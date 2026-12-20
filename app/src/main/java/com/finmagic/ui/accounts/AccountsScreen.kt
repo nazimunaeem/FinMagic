@@ -787,10 +787,10 @@ internal fun AddEntryDialog(
     onDismiss: () -> Unit
 ) {
     var mode by remember { mutableStateOf("EXPENSE") } // EXPENSE, INCOME, TRANSFER
-    var amountText by remember { mutableStateOf("") }
+    var amountExpr by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var category by remember { mutableStateOf<String?>(null) }
-    val amount = amountText.replace(",", "").toDoubleOrNull() ?: 0.0
+    val amount = remember(amountExpr) { CashCalculatorEngine.evaluate(amountExpr) ?: 0.0 }
     val activeCategories = if (mode == "INCOME") incomeCategories else expenseCategories
     var occurredAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -894,14 +894,11 @@ internal fun AddEntryDialog(
                     ) { Text("Transfer") }
                 }
 
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it.filter(Char::isDigit) },
-                    label = { Text("Amount") },
-                    singleLine = true,
-                    placeholder = { Text("0") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
+                CashT9CalculatorInput(
+                    expression = amountExpr,
+                    onExpressionChange = { amountExpr = it },
+                    allowZero = false,
+                    label = "Amount (৳)"
                 )
 
                 val dateText = SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date(occurredAt))
@@ -989,7 +986,7 @@ internal fun AddEntryDialog(
                         submitCurrentEntry()
                         postedCount += 1
                         lastPostedMessage = "$label ৳${String.format(Locale.US, "%,.0f", savedAmount)} posted"
-                        amountText = ""
+                        amountExpr = ""
                         note = ""
                         selectedCreditId = null
                     },

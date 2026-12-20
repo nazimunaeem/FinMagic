@@ -115,6 +115,9 @@ interface BillDao {
     @Query("UPDATE bills SET isPaid = 0, isSuperseded = 0, paidAmount = 0, paidAt = NULL, paidViaSms = 0 WHERE id = :billId")
     suspend fun markAsUnpaid(billId: Long)
 
+    @Query("UPDATE bills SET isPaid = 0, isSuperseded = 0, paidAmount = 0, paidAt = NULL, paidViaSms = 0 WHERE paidViaSms = 1")
+    suspend fun revertSmsPaidBills(): Int
+
     @Query("""
         UPDATE bills SET paidAmount = :amount,
             isPaid = (CASE WHEN :amount >= totalDue - 0.01 THEN 1 ELSE 0 END),

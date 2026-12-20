@@ -454,7 +454,7 @@ private fun CashEntryDialog(
     onTransfer: () -> Unit
 ) {
     var mode by remember { mutableStateOf("EXPENSE") }
-    var amountText by remember { mutableStateOf("") }
+    var amountExpr by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var category by remember { mutableStateOf<String?>(null) }
     var postedCount by remember { mutableIntStateOf(0) }
@@ -476,7 +476,7 @@ private fun CashEntryDialog(
         }.timeInMillis
     }
     val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
-    val amount = amountText.replace(",", "").toDoubleOrNull()
+    val amount = remember(amountExpr) { CashCalculatorEngine.evaluate(amountExpr) }
     val canSubmit = amount != null && amount > 0
     val activeCategories = if (mode == "INCOME") incomeCategories else expenseCategories
 
@@ -536,14 +536,11 @@ private fun CashEntryDialog(
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
                     ) { Text("Income") }
                 }
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it.filter(Char::isDigit) },
-                    label = { Text("Amount") },
-                    placeholder = { Text("0") },
-                    singleLine = true,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
+                CashT9CalculatorInput(
+                    expression = amountExpr,
+                    onExpressionChange = { amountExpr = it },
+                    allowZero = false,
+                    label = "Amount (৳)"
                 )
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
@@ -590,7 +587,7 @@ private fun CashEntryDialog(
                         postedCount += 1
                         val label = if (mode == "EXPENSE") "Expense" else "Income"
                         lastPostedMessage = "$label ৳${String.format(Locale.US, "%,.0f", value)} posted"
-                        amountText = ""
+                        amountExpr = ""
                         note = ""
                     },
                     modifier = Modifier.testTag("cash_entry_continue_button")

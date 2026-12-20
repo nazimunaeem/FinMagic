@@ -78,38 +78,63 @@ class CardOutstandingTest {
     )
 
     @Test
-    fun deriveOutstandingFromBillsAndPostStatementActivity() {
+    fun billSmsDoesNotReadjustOutstanding_tracksExpensesMinusPartialOrFullPayments() {
         val stmtTime = ts(2026, Calendar.MARCH, 5)
-        val afterStmtSpend = ts(2026, Calendar.MARCH, 10)
-        val afterStmtPay = ts(2026, Calendar.MARCH, 15)
-        val now = ts(2026, Calendar.MARCH, 20)
+        val spend1 = ts(2026, Calendar.MARCH, 2)
+        val spend2 = ts(2026, Calendar.MARCH, 10)
+        val partialPayTime = ts(2026, Calendar.MARCH, 15)
+        val fullPayTime = ts(2026, Calendar.MARCH, 18)
 
         val c = card()
-        val bills = listOf(bill(totalDue = 25_000.0, paidAmount = 10_000.0, paidViaSms = true, detectedAt = stmtTime, paidAt = afterStmtPay))
-        val txns = listOf(spend(1L, 4_500.0, afterStmtSpend))
-        val payments = listOf(payment(1L, 10_000.0, afterStmtPay))
+        val bills = listOf(
+            bill(totalDue = 99_000.0, paidAmount = 0.0, detectedAt = stmtTime)
+        )
+        val txns = listOf(
+            spend(1L, 12_000.0, spend1),
+            spend(2L, 4_500.0, spend2)
+        )
 
-        // Unpaid bill remaining = 15,000 + post-statement spend 4,500 = 19,500
-        // (the 10,000 SMS payment was already absorbed into paidAmount)
-        val outstanding = CardRepository.computeCardOutstanding(
+        // Bill SMS totalDue (99,000) is ignored: outstanding = 12,000 + 4,500 = 16,500
+        assertEquals(
+            16_500.0,
+            CardRepository.computeCardOutstanding(c, bills, txns, emptyList()),
+            0.01
+        )
+
+        // Partial payment of 6,500 deducts only 6,500; remaining 10,000 stays outstanding
+        val afterPartial = CardRepository.computeCardOutstanding(
             card = c,
             cardBills = bills,
             allCardTxns = txns,
-            allPayments = payments,
-            nowMillis = now
+            allPayments = listOf(payment(1L, 6_500.0, partialPayTime))
         )
-        assertEquals(19_500.0, outstanding, 0.01)
+        assertEquals(10_000.0, afterPartial, 0.01)
+
+        // Paying remaining 10,000 brings outstanding to 0
+        val afterFull = CardRepository.computeCardOutstanding(
+            card = c,
+            cardBills = bills,
+            allCardTxns = txns,
+            allPayments = listOf(
+                payment(1L, 6_500.0, partialPayTime),
+                payment(2L, 10_000.0, fullPayTime)
+            )
+        )
+        assertEquals(0.0, afterFull, 0.01)
     }
 
     @Test
-    fun outstandingAnchorOverridesDerivedAndTracksSubsequentSpendAndPayments() {
+    fun outstandingAnchorIgnoresBillsAndTracksSubsequentSpendAndPayments() {
         val anchorTime = ts(2026, Calendar.MARCH, 10)
         val beforeAnchorSpend = ts(2026, Calendar.MARCH, 4)
         val afterAnchorSpend = ts(2026, Calendar.MARCH, 12)
         val afterAnchorPayment = ts(2026, Calendar.MARCH, 14)
 
         val c = card(anchor = 30_000.0, anchorAt = anchorTime)
-        val bills = listOf(bill(totalDue = 50_000.0, detectedAt = ts(2026, Calendar.MARCH, 1)))
+        val bills = listOf(
+            bill(id = 10L, totalDue = 50_000.0, detectedAt = ts(2026, Calendar.MARCH, 1)),
+            bill(id = 11L, totalDue = 75_000.0, detectedAt = ts(2026, Calendar.MARCH, 13))
+        )
         val txns = listOf(
             spend(1L, 5_000.0, beforeAnchorSpend),
             spend(2L, 3_500.0, afterAnchorSpend)
@@ -119,10 +144,11 @@ class CardOutstandingTest {
         )
 
         val live = CardRepository.computeCardOutstanding(c, bills, txns, payments)
-        // 30,000 + 3,500 - 8,000 = 25,500 (pre-anchor spend and bill are absorbed by anchor)
+        // 30,000 + 3,500 - 8,000 = 25,500 (bills before & after anchor do NOT re-adjust outstanding)
         assertEquals(25_500.0, live, 0.01)
 
-        // Historical check before anchorTime falls back to derived bills/txns before that date
+        // Historical check before anchorTime walks backward from anchor without touching bill SMS totals.
+        // No spend or payment occurred between March 6 and March 10 -> stays 30,000.
         val beforeAnchor = CardRepository.computeCardOutstanding(
             card = c,
             cardBills = bills,
@@ -131,20 +157,31 @@ class CardOutstandingTest {
             asOfMillis = ts(2026, Calendar.MARCH, 6),
             nowMillis = ts(2026, Calendar.MARCH, 20)
         )
-        assertEquals(55_000.0, beforeAnchor, 0.01)
+        assertEquals(30_000.0, beforeAnchor, 0.01)
 
-        // Clearing anchor reverts to derived model: 50,000 + 5,000 + 3,500 - 8,000 = 50,500
+        // Checking before the March 4 spend (March 1) subtracts that 5,000 spend -> 25,000
+        val beforeSpend = CardRepository.computeCardOutstanding(
+            card = c,
+            cardBills = bills,
+            allCardTxns = txns,
+            allPayments = payments,
+            asOfMillis = ts(2026, Calendar.MARCH, 1),
+            nowMillis = ts(2026, Calendar.MARCH, 20)
+        )
+        assertEquals(25_000.0, beforeSpend, 0.01)
+
+        // Clearing anchor tracks expenses - payments only: (5,000 + 3,500) - 8,000 = 500
         val cleared = CardRepository.computeCardOutstanding(
             card = c.copy(outstandingAnchor = null, outstandingAnchorAt = 0L),
             cardBills = bills,
             allCardTxns = txns,
             allPayments = payments
         )
-        assertEquals(50_500.0, cleared, 0.01)
+        assertEquals(500.0, cleared, 0.01)
     }
 
     @Test
-    fun manualBillPaymentDeductsFromOutstandingAnchorWithoutDoubleCounting() {
+    fun manualBillPaymentDeductsOnlyPaidAmountWithoutDoubleCounting() {
         val stmtTime = ts(2026, Calendar.MARCH, 5)
         val anchorTime = ts(2026, Calendar.MARCH, 10)
         val manualPayTime = ts(2026, Calendar.MARCH, 15)
@@ -192,18 +229,38 @@ class CardOutstandingTest {
             allPayments = listOf(payment(1L, 5_000.0, smsPayTime))
         )
         assertEquals(20_000.0, afterSmsPay, 0.01)
+
+        // Unanchored card with partial manual bill payment deducts only paidAmount from expenses
+        val unanchoredCard = card(anchor = null, anchorAt = 0L)
+        val partialBill = listOf(
+            bill(
+                id = 12L,
+                totalDue = 25_000.0,
+                paidAmount = 7_000.0,
+                isPaid = false,
+                paidViaSms = false,
+                detectedAt = stmtTime,
+                paidAt = manualPayTime
+            )
+        )
+        val txns = listOf(spend(1L, 18_000.0, stmtTime))
+        assertEquals(
+            11_000.0,
+            CardRepository.computeCardOutstanding(unanchoredCard, partialBill, txns, emptyList()),
+            0.01
+        )
     }
 
     @Test
-    fun historicalCutoffDoesNotStackMultiplePriorBillsOrInflateUnbilledAnchoredCard() {
+    fun historicalCutoffWalksBackFromAnchorOrUsesExpensesMinusPayments() {
         val now = ts(2026, Calendar.NOVEMBER, 24)
         val octCutoff = ts(2026, Calendar.OCTOBER, 31, hour = 23)
 
-        // Two prior bills marked paid on Nov 24 during first-time setup
+        // Unanchored card: prior bills do NOT inflate historical outstanding when there are no expenses
         val cWithBills = card(id = 1L)
         val bills = listOf(
-            bill(id = 1L, totalDue = 30_000.0, paidAmount = 30_000.0, isPaid = true, detectedAt = ts(2026, Calendar.SEPTEMBER, 5), paidAt = now),
-            bill(id = 2L, totalDue = 45_000.0, paidAmount = 45_000.0, isPaid = true, detectedAt = ts(2026, Calendar.OCTOBER, 5), paidAt = now)
+            bill(id = 1L, totalDue = 30_000.0, paidAmount = 0.0, isPaid = false, detectedAt = ts(2026, Calendar.SEPTEMBER, 5)),
+            bill(id = 2L, totalDue = 45_000.0, paidAmount = 0.0, isPaid = false, detectedAt = ts(2026, Calendar.OCTOBER, 5))
         )
         val octOutstanding = CardRepository.computeCardOutstanding(
             card = cWithBills,
@@ -213,29 +270,31 @@ class CardOutstandingTest {
             asOfMillis = octCutoff,
             nowMillis = now
         )
-        // Must count only the latest Oct statement (45,000), not Sep + Oct (75,000)
-        assertEquals(45_000.0, octOutstanding, 0.01)
+        assertEquals(0.0, octOutstanding, 0.01)
 
-        // Card without statement bills whose outstanding was anchored at 10,000 on Nov 24
-        val cAnchoredNoBills = card(id = 2L, anchor = 10_000.0, anchorAt = now)
+        // Anchored card with spend + payment between Oct 31 and Nov 24 walks backward accurately
+        val cAnchored = card(id = 2L, anchor = 10_000.0, anchorAt = now)
         val txns = listOf(
             spend(1L, 50_000.0, ts(2026, Calendar.OCTOBER, 15)),
             spend(2L, 8_000.0, ts(2026, Calendar.NOVEMBER, 10))
         )
-        val octNoBills = CardRepository.computeCardOutstanding(
-            card = cAnchoredNoBills,
-            cardBills = emptyList(),
+        val payments = listOf(
+            payment(1L, 3_000.0, ts(2026, Calendar.NOVEMBER, 15))
+        )
+        val octAnchored = CardRepository.computeCardOutstanding(
+            card = cAnchored,
+            cardBills = bills,
             allCardTxns = txns,
-            allPayments = emptyList(),
+            allPayments = payments,
             asOfMillis = octCutoff,
             nowMillis = now
         )
-        // 10,000 anchor - 8,000 Nov spend = 2,000 at Oct 31 (instead of 50,000)
-        assertEquals(2_000.0, octNoBills, 0.01)
+        // 10,000 anchor - 8,000 Nov spend + 3,000 Nov payment = 5,000
+        assertEquals(5_000.0, octAnchored, 0.01)
     }
 
     @Test
-    fun usdBillsPaymentsAndAnchorsConvertUsingConfiguredRate() {
+    fun usdPaymentsAndAnchorsConvertUsingConfiguredRateWithoutBillOverride() {
         val rate = 125.0
         val stmtTime = ts(2026, Calendar.MARCH, 5)
         val payTime = ts(2026, Calendar.MARCH, 10)
@@ -261,9 +320,9 @@ class CardOutstandingTest {
             dueDate = "25/03/2026",
             isPaid = false,
             isSuperseded = false,
-            paidAmount = 100.0,
-            paidAt = payTime,
-            paidViaSms = true,
+            paidAmount = 0.0,
+            paidAt = null,
+            paidViaSms = false,
             smsBody = null,
             currency = "USD",
             detectedAt = stmtTime
@@ -277,24 +336,13 @@ class CardOutstandingTest {
             smsBody = "payment:usd"
         )
 
-        // Remaining bill = $300 -> 300 * 125 = 37,500 BDT (USD SMS payment already absorbed into paidAmount)
-        val outstandingBdt = CardRepository.computeCardOutstanding(
-            card = usdCard,
-            cardBills = listOf(usdBill),
-            allCardTxns = emptyList(),
-            allPayments = listOf(usdSmsPay),
-            nowMillis = now,
-            usdToBdtRate = rate
-        )
-        assertEquals(37_500.0, outstandingBdt, 0.01)
-        assertEquals(300.0, CardRepository.fromBdt(outstandingBdt, usdCard.creditLimitCurrency, rate), 0.01)
-
         // Anchored USD card ($500 anchor -> 62,500 BDT), minus $100 payment (12,500 BDT) -> 50,000 BDT / $400
+        // Bill SMS ($400) does not override anchor
         val anchorTime = ts(2026, Calendar.MARCH, 8)
         val anchoredUsdCard = usdCard.copy(outstandingAnchor = 500.0, outstandingAnchorAt = anchorTime)
         val anchoredBdt = CardRepository.computeCardOutstanding(
             card = anchoredUsdCard,
-            cardBills = emptyList(),
+            cardBills = listOf(usdBill),
             allCardTxns = emptyList(),
             allPayments = listOf(usdSmsPay),
             nowMillis = now,
@@ -302,55 +350,46 @@ class CardOutstandingTest {
         )
         assertEquals(50_000.0, anchoredBdt, 0.01)
         assertEquals(400.0, CardRepository.fromBdt(anchoredBdt, anchoredUsdCard.creditLimitCurrency, rate), 0.01)
+
+        // Unanchored USD card with BDT-equivalent spend (25,000 BDT) minus $100 payment (12,500 BDT) -> 12,500 BDT
+        val spendBdt = CardTransaction(
+            id = 5L,
+            cardTail = "9876",
+            bankName = "City Bank",
+            merchant = "Online",
+            amount = 25_000.0,
+            occurredAt = stmtTime,
+            smsBody = "manual:usd_spend"
+        )
+        val unanchoredBdt = CardRepository.computeCardOutstanding(
+            card = usdCard,
+            cardBills = listOf(usdBill),
+            allCardTxns = listOf(spendBdt),
+            allPayments = listOf(usdSmsPay),
+            nowMillis = now,
+            usdToBdtRate = rate
+        )
+        assertEquals(12_500.0, unanchoredBdt, 0.01)
+        assertEquals(100.0, CardRepository.fromBdt(unanchoredBdt, usdCard.creditLimitCurrency, rate), 0.01)
     }
 
     @Test
-    fun mixedBdtAndUsdBillsDoNotCrossDeductSmsAbsorbedPayments() {
+    fun mixedBdtAndUsdPaymentsDeductCombinedTotalFromExpenses() {
         val rate = 125.0
-        val stmtTime = ts(2026, Calendar.MARCH, 5)
+        val spendTime = ts(2026, Calendar.MARCH, 5)
         val payTime = ts(2026, Calendar.MARCH, 10)
-        val now = ts(2026, Calendar.MARCH, 20)
 
         val dualCard = card(id = 4L).copy(cardLast4 = "5555")
-        val bdtBill = BillWithCard(
-            billId = 41L,
-            cardId = 4L,
+        val txn = CardTransaction(
+            id = 1L,
+            cardTail = "5555",
             bankName = "City Bank",
-            cardLast4 = "5555",
-            cardNickname = "Dual Card",
-            billPeriod = "Mar 2026",
-            totalDue = 20_000.0,
-            minDue = 1_000.0,
-            dueDate = "25/03/2026",
-            isPaid = false,
-            isSuperseded = false,
-            paidAmount = 5_000.0,
-            paidAt = payTime,
-            paidViaSms = true,
-            smsBody = null,
-            currency = "BDT",
-            detectedAt = stmtTime
+            merchant = "Mega Store",
+            amount = 30_000.0,
+            occurredAt = spendTime,
+            smsBody = "manual:dual"
         )
-        val usdBill = BillWithCard(
-            billId = 42L,
-            cardId = 4L,
-            bankName = "City Bank",
-            cardLast4 = "5555",
-            cardNickname = "Dual Card",
-            billPeriod = "Mar 2026",
-            totalDue = 200.0,
-            minDue = 20.0,
-            dueDate = "25/03/2026",
-            isPaid = false,
-            isSuperseded = false,
-            paidAmount = 50.0,
-            paidAt = payTime,
-            paidViaSms = true,
-            smsBody = null,
-            currency = "USD",
-            detectedAt = stmtTime
-        )
-        // Single combined SMS payment matching the two absorbed bill payments (5,000 BDT + $50)
+        // Combined SMS payment: 5,000 BDT + $50 (6,250 BDT) = 11,250 BDT
         val combinedPay = CardPayment(
             id = 9L,
             cardTail = "5555",
@@ -360,16 +399,15 @@ class CardOutstandingTest {
             smsBody = "payment:combined"
         )
 
-        // Expected: (20,000 - 5,000) + (200 - 50) * 125 = 15,000 + 18,750 = 33,750 BDT
         val outstanding = CardRepository.computeCardOutstanding(
             card = dualCard,
-            cardBills = listOf(bdtBill, usdBill),
-            allCardTxns = emptyList(),
+            cardBills = emptyList(),
+            allCardTxns = listOf(txn),
             allPayments = listOf(combinedPay),
-            nowMillis = now,
             usdToBdtRate = rate
         )
-        assertEquals(33_750.0, outstanding, 0.01)
+        // 30,000 - (5,000 + 6,250) = 18,750 BDT
+        assertEquals(18_750.0, outstanding, 0.01)
     }
 
     @Test

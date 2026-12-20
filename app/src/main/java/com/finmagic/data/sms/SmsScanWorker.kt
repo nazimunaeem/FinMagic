@@ -238,11 +238,12 @@ class SmsScanWorker @AssistedInject constructor(
 
     private suspend fun finalizeScanPass() {
         removeDuplicateBills()
-        billDao.markAllButLatestSuperseded()
-        val appliedPayments = paymentMatchEngine.applyUnappliedPayments()
-        if (appliedPayments > 0) {
-            activityLogger.info(TAG, "Auto-applied $appliedPayments card payment(s) to bills")
+        val reverted = billDao.revertSmsPaidBills()
+        if (reverted > 0) {
+            cardPaymentDao.resetAllApplied()
+            activityLogger.info(TAG, "Reverted $reverted auto-cleared SMS bill(s) to unpaid")
         }
+        billDao.markAllButLatestSuperseded()
     }
 
     private suspend fun processMessage(
