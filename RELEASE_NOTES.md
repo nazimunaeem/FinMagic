@@ -1,3 +1,14 @@
+## What's New in v2.4.0
+
+- **Major Battery Efficiency Improvements:**
+  - Pre-filtered incoming SMS in memory so OTPs, spam, and personal messages never wake the background scanner.
+  - Changed periodic safety-net SMS scanning from every 15 minutes to every 6 hours with a 1-hour Doze flex window and battery-not-low constraint; real-time financial SMS still process promptly with burst coalescing.
+  - Upgraded SMS scans to incremental timestamp tracking so already-parsed messages are skipped without redundant database writes or UI/backup churn, and gated heavy database cleanup to once per day.
+  - Reduced due-date reminder checks from every 15 minutes to once per hour (with a 15-minute flex window) and skipped redundant DB queries when no rules or unpaid bills exist.
+  - Throttled automatic GitHub update checks to once every 24 hours, increased auto-backup debounce to 15 seconds, reused a single background logging scope, fixed `BootReceiver` async handling, and removed unused exact-alarm manifest permissions.
+
+---
+
 ## What's New in v2.3.0
 
 - **Calculator Keypad in Cash Add Entry:** Moved the calculator keypad from Adjust Cash Balance into the Add Entry dialogs for Cash, and restored Adjust Cash Balance to a standard numeric field.

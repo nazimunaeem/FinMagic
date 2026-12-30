@@ -48,7 +48,7 @@ class FinMagicApp : Application(), Configuration.Provider {
         appScope.launch {
             backupManager.observeAutoBackupTriggers()
                 .drop(1)
-                .debounce(4_000L)
+                .debounce(15_000L)
                 .collect {
                     runCatching { backupManager.writeToPersistentFile() }
                 }

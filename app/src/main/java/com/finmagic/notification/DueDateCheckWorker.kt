@@ -25,13 +25,16 @@ class DueDateCheckWorker @AssistedInject constructor(
             if (!enabled) return Result.success()
 
             val rules = preferenceManager.alertRules.first()
+            if (rules.isEmpty()) return Result.success()
+
             val alertTime = preferenceManager.alertTime.first()
-            val (alertHour, _) = alertTime.split(":").map { it.toInt() }
-            
+            val alertHour = alertTime.substringBefore(":").toIntOrNull() ?: 9
+
             val calendar = Calendar.getInstance()
             val currentHour = calendar.get(Calendar.HOUR_OF_DAY)
 
             val bills = billDao.getUnpaidBillsWithCards().first()
+            if (bills.isEmpty()) return Result.success()
 
             for (bill in bills) {
                 val days = bill.daysUntilDue.toInt()

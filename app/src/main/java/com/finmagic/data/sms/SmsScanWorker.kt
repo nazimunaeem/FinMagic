@@ -52,6 +52,10 @@ class SmsScanWorker @AssistedInject constructor(
     companion object {
         private const val TAG = "SmsScanWorker"
         private const val TXN_CHUNK_SIZE = 25
+        private const val INCREMENTAL_OVERLAP_MS = 5L * 60 * 1000L
+        private const val FALLBACK_LOOKBACK_MS = 60L * 24 * 60 * 60 * 1000L
+        private const val STARTUP_SKIP_WINDOW_MS = 15L * 60 * 1000L
+        private const val MAINTENANCE_INTERVAL_MS = 24L * 60 * 60 * 1000L
 
         // Process-wide lock: the periodic scan ("sms_scan") and on-demand scans
         // ("sms_scan_now") use different WorkManager unique names and could otherwise
@@ -62,14 +66,33 @@ class SmsScanWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             scanMutex.withLock {
+                val scanStartedAt = System.currentTimeMillis()
                 val scanMode = inputData.getString(SmsScheduler.KEY_SCAN_MODE) ?: SmsScheduler.MODE_STANDARD
-                activityLogger.info(TAG, "Starting SMS scan (mode=$scanMode)...")
+                val isFullScan = scanMode == SmsScheduler.MODE_FULL
                 var parsedCount = 0
+                var touchedDb = false
+
                 try {
+                    val isFirstScan = !preferenceManager.isFirstScanComplete.first()
+                    val lastScanAt = preferenceManager.lastSmsScanAt.first()
+
+                    // Avoid re-scanning the inbox when bouncing in and out of the app.
+                    if (scanMode == SmsScheduler.MODE_STARTUP_RECENT_50 &&
+                        !isFirstScan &&
+                        lastScanAt > 0L &&
+                        (scanStartedAt - lastScanAt) < STARTUP_SKIP_WINDOW_MS
+                    ) {
+                        return@withLock Result.success()
+                    }
+
+                    activityLogger.info(TAG, "Starting SMS scan (mode=$scanMode)...")
                     val debitAlertsEnabled = preferenceManager.largeDebitAlerts.first() &&
                         preferenceManager.notificationsEnabled.first()
                     val debitThreshold = preferenceManager.largeDebitThreshold.first()
-                    val isFirstScan = !preferenceManager.isFirstScanComplete.first()
+                    val lastMaintenanceAt = preferenceManager.lastSmsMaintenanceAt.first()
+                    val runMaintenance = isFullScan ||
+                        isFirstScan ||
+                        (scanStartedAt - lastMaintenanceAt) >= MAINTENANCE_INTERVAL_MS
 
                     if (scanMode == SmsScheduler.MODE_STARTUP_RECENT_50) {
                         // Let the first Compose frame settle before Telephony/Room heavy work starts.
@@ -87,8 +110,14 @@ class SmsScanWorker @AssistedInject constructor(
                                 for (message in chunk) {
                                     processedRecent++
                                     try {
-                                        val parsed = processMessage(message, debitAlertsEnabled, debitThreshold)
-                                        if (parsed != null) parsedCount++
+                                        val outcome = processMessage(
+                                            message = message,
+                                            debitAlertsEnabled = debitAlertsEnabled,
+                                            debitThreshold = debitThreshold,
+                                            reprocessParsed = false
+                                        )
+                                        if (outcome.parsedBill != null) parsedCount++
+                                        if (outcome.didMutate) touchedDb = true
                                     } catch (e: Exception) {
                                         activityLogger.error(TAG, "Error processing recent SMS #$processedRecent: ${e.message}")
                                     }
@@ -103,14 +132,15 @@ class SmsScanWorker @AssistedInject constructor(
                             )
                             yield()
                         }
-                        finalizeScanPass()
+                        if (touchedDb || runMaintenance) {
+                            finalizeScanPass(removeDuplicates = runMaintenance)
+                        }
 
-                        val totalAccountBal = accountRepository.getTotalDisplayedBalanceOnce()
-                        val totalUnpaidBills = billDao.getTotalUnpaidOnce()
-                        val balancesZero = totalAccountBal < 0.01 && totalUnpaidBills < 0.01
-
-                        if (balancesZero || isFirstScan) {
-                            activityLogger.info(TAG, "Balances are zero or first scan pending; starting auto full scan")
+                        if (isFirstScan) {
+                            val totalAccountBal = accountRepository.getTotalDisplayedBalanceOnce()
+                            val totalUnpaidBills = billDao.getTotalUnpaidOnce()
+                            val balancesZero = totalAccountBal < 0.01 && totalUnpaidBills < 0.01
+                            activityLogger.info(TAG, "First scan pending (balancesZero=$balancesZero); starting auto full scan")
                             scanStatusManager.startScan(
                                 phase = ScanPhase.FULL_AUTO,
                                 message = if (balancesZero) {
@@ -119,67 +149,88 @@ class SmsScanWorker @AssistedInject constructor(
                                     "Running initial full SMS scan..."
                                 }
                             )
-                            parsedCount += runStreamScan(
+                            val (streamParsed, streamMutated) = runStreamScan(
                                 afterTimestamp = 0L,
                                 phase = ScanPhase.FULL_AUTO,
                                 debitAlertsEnabled = debitAlertsEnabled,
                                 debitThreshold = debitThreshold,
-                                label = "Auto full scan"
+                                label = "Auto full scan",
+                                reprocessParsed = true
                             )
-                            finalizeScanPass()
+                            parsedCount += streamParsed
+                            if (streamMutated) touchedDb = true
+                            finalizeScanPass(removeDuplicates = true)
                         }
                     } else {
-                        val afterTimestamp = if (isFirstScan || scanMode == SmsScheduler.MODE_FULL) {
-                            0L
-                        } else {
-                            System.currentTimeMillis() - (60L * 24 * 60 * 60 * 1000)
+                        val afterTimestamp = when {
+                            isFirstScan || isFullScan -> 0L
+                            lastScanAt > 0L -> (lastScanAt - INCREMENTAL_OVERLAP_MS).coerceAtLeast(0L)
+                            else -> scanStartedAt - FALLBACK_LOOKBACK_MS
                         }
                         val phase = if (afterTimestamp == 0L) ScanPhase.FULL_AUTO else ScanPhase.MANUAL_OR_PERIODIC
-                        val label = if (afterTimestamp == 0L) "Full SMS scan" else "Scanning recent SMS"
+                        val label = when {
+                            afterTimestamp == 0L -> "Full SMS scan"
+                            scanMode == SmsScheduler.MODE_NEW_SMS -> "Checking new SMS"
+                            else -> "Scanning recent SMS"
+                        }
                         scanStatusManager.startScan(phase = phase, message = "$label...")
 
-                        parsedCount += runStreamScan(
+                        val (streamParsed, streamMutated) = runStreamScan(
                             afterTimestamp = afterTimestamp,
                             phase = phase,
                             debitAlertsEnabled = debitAlertsEnabled,
                             debitThreshold = debitThreshold,
-                            label = label
+                            label = label,
+                            reprocessParsed = isFullScan
                         )
-                        finalizeScanPass()
+                        parsedCount += streamParsed
+                        if (streamMutated) touchedDb = true
+                        if (touchedDb || runMaintenance) {
+                            finalizeScanPass(removeDuplicates = runMaintenance)
+                        }
 
-                        // If balances remain zero after an incremental scan, fall back to a full scan automatically.
-                        if (afterTimestamp > 0L) {
+                        // Only auto-fallback to a full scan if first scan has never completed.
+                        if (afterTimestamp > 0L && isFirstScan) {
                             val totalAccountBal = accountRepository.getTotalDisplayedBalanceOnce()
                             val totalUnpaidBills = billDao.getTotalUnpaidOnce()
                             if (totalAccountBal < 0.01 && totalUnpaidBills < 0.01) {
-                                activityLogger.info(TAG, "Balances are zero after incremental scan; running auto full scan")
+                                activityLogger.info(TAG, "Balances are zero on first scan; running auto full scan")
                                 scanStatusManager.startScan(
                                     phase = ScanPhase.FULL_AUTO,
                                     message = "Balances are zero — auto full SMS scan..."
                                 )
-                                parsedCount += runStreamScan(
+                                val (fullParsed, fullMutated) = runStreamScan(
                                     afterTimestamp = 0L,
                                     phase = ScanPhase.FULL_AUTO,
                                     debitAlertsEnabled = debitAlertsEnabled,
                                     debitThreshold = debitThreshold,
-                                    label = "Auto full scan"
+                                    label = "Auto full scan",
+                                    reprocessParsed = true
                                 )
-                                finalizeScanPass()
+                                parsedCount += fullParsed
+                                if (fullMutated) touchedDb = true
+                                finalizeScanPass(removeDuplicates = true)
                             }
                         }
                     }
 
-                    val now = System.currentTimeMillis()
-                    val ninetyDaysAgo = now - (90L * 24 * 60 * 60 * 1000)
-                    smsRecordDao.deleteOldParsedSms(ninetyDaysAgo)
+                    if (runMaintenance) {
+                        val now = System.currentTimeMillis()
+                        val ninetyDaysAgo = now - (90L * 24 * 60 * 60 * 1000L)
+                        smsRecordDao.deleteOldParsedSms(ninetyDaysAgo)
 
-                    smsRecordDao.mergeParsedStatusOfDuplicates()
-                    smsRecordDao.deleteDuplicateSmsRecords()
+                        smsRecordDao.mergeParsedStatusOfDuplicates()
+                        smsRecordDao.deleteDuplicateSmsRecords()
 
-                    val thirtyDaysAgo = now - (30L * 24 * 60 * 60 * 1000)
-                    billDao.clearSmsBodyForOldPaidBills(thirtyDaysAgo)
+                        val thirtyDaysAgo = now - (30L * 24 * 60 * 60 * 1000L)
+                        billDao.clearSmsBodyForOldPaidBills(thirtyDaysAgo)
+                        preferenceManager.setLastSmsMaintenanceAt(now)
+                    }
 
-                    preferenceManager.setFirstScanComplete(true)
+                    if (isFirstScan) {
+                        preferenceManager.setFirstScanComplete(true)
+                    }
+                    preferenceManager.setLastSmsScanAt(scanStartedAt)
                     scanStatusManager.finishScan(parsedCount)
                     Result.success()
                 } catch (e: Exception) {
@@ -191,29 +242,40 @@ class SmsScanWorker @AssistedInject constructor(
         }
     }
 
+    private data class ProcessOutcome(
+        val parsedBill: ParsedBill? = null,
+        val didMutate: Boolean = false
+    )
+
     private suspend fun runStreamScan(
         afterTimestamp: Long,
         phase: ScanPhase,
         debitAlertsEnabled: Boolean,
         debitThreshold: Double,
-        label: String
-    ): Int {
+        label: String,
+        reprocessParsed: Boolean
+    ): Pair<Int, Boolean> {
         var totalRead = 0
         var parsedCount = 0
         var errorCount = 0
+        var anyMutated = false
         smsReader.readAllSmsStream(afterTimestamp = afterTimestamp).collect { batch ->
             for (chunk in batch.chunked(TXN_CHUNK_SIZE)) {
                 database.withTransaction {
                     for (message in chunk) {
                         try {
                             totalRead++
-                            val parsed = processMessage(
-                                message,
-                                debitAlertsEnabled,
-                                debitThreshold
+                            val outcome = processMessage(
+                                message = message,
+                                debitAlertsEnabled = debitAlertsEnabled,
+                                debitThreshold = debitThreshold,
+                                reprocessParsed = reprocessParsed
                             )
-                            if (parsed != null) {
+                            if (outcome.parsedBill != null) {
                                 parsedCount++
+                            }
+                            if (outcome.didMutate) {
+                                anyMutated = true
                             }
                         } catch (e: Exception) {
                             errorCount++
@@ -230,14 +292,17 @@ class SmsScanWorker @AssistedInject constructor(
                 )
                 yield()
             }
-            activityLogger.info(TAG, "Batch done: $totalRead total, $parsedCount parsed, $errorCount errors")
         }
-        activityLogger.info(TAG, "$label completed. Total: $totalRead, Parsed: $parsedCount, Errors: $errorCount")
-        return parsedCount
+        if (totalRead > 0 || errorCount > 0) {
+            activityLogger.info(TAG, "$label completed. Total: $totalRead, Parsed: $parsedCount, Errors: $errorCount")
+        }
+        return parsedCount to anyMutated
     }
 
-    private suspend fun finalizeScanPass() {
-        removeDuplicateBills()
+    private suspend fun finalizeScanPass(removeDuplicates: Boolean) {
+        if (removeDuplicates) {
+            removeDuplicateBills()
+        }
         val reverted = billDao.revertSmsPaidBills()
         if (reverted > 0) {
             cardPaymentDao.resetAllApplied()
@@ -249,10 +314,19 @@ class SmsScanWorker @AssistedInject constructor(
     private suspend fun processMessage(
         message: SmsMessage,
         debitAlertsEnabled: Boolean,
-        debitThreshold: Double
-    ): ParsedBill? {
+        debitThreshold: Double,
+        reprocessParsed: Boolean
+    ): ProcessOutcome {
         val existingRecord = smsRecordDao.findByBody(message.body)
+        // Skip already-parsed SMS on incremental scans to avoid redundant DB writes
+        // and Room Flow invalidations (which also trigger auto-backup & UI recomposition).
+        if (existingRecord != null && existingRecord.isParsed && !reprocessParsed) {
+            return ProcessOutcome()
+        }
+
         var smsId = existingRecord?.id ?: 0L
+        val alreadyParsed = existingRecord?.isParsed == true
+        var mutated = false
 
         if (existingRecord == null) {
             smsId = smsRecordDao.insert(
@@ -262,22 +336,24 @@ class SmsScanWorker @AssistedInject constructor(
                     timestamp = message.date
                 )
             )
+            if (smsId > 0) mutated = true
         }
 
         when (val result = SmsClassifier.classify(message.address, message.body, message.date, message.subscriptionId)) {
             is SmsClassification.BillStatement -> {
-                markParsed(smsId)
-                return storeBill(result.bankSms, message)
+                if (markParsed(smsId, alreadyParsed)) mutated = true
+                return ProcessOutcome(parsedBill = storeBill(result.bankSms, message), didMutate = true)
             }
 
             is SmsClassification.CardPayment -> {
-                markParsed(smsId)
-                storeCardPayment(result.payment, message)
+                if (markParsed(smsId, alreadyParsed)) mutated = true
+                if (storeCardPayment(result.payment, message)) mutated = true
             }
 
             is SmsClassification.AcctTxn -> {
-                markParsed(smsId)
+                if (markParsed(smsId, alreadyParsed)) mutated = true
                 if (accountRepository.store(result, message.body, smsId.takeIf { it > 0 })) {
+                    mutated = true
                     maybeNotifyLargeDebit(result.entry, debitAlertsEnabled, debitThreshold)
                     activityLogger.info(
                         TAG,
@@ -287,16 +363,18 @@ class SmsScanWorker @AssistedInject constructor(
             }
 
             is SmsClassification.AtmWithdraw -> {
-                markParsed(smsId)
+                if (markParsed(smsId, alreadyParsed)) mutated = true
                 if (accountRepository.store(result, message.body, smsId.takeIf { it > 0 })) {
+                    mutated = true
                     maybeNotifyLargeDebit(result.entry, debitAlertsEnabled, debitThreshold)
                     activityLogger.info(TAG, "ATM withdrawal → Cash: ${result.entry.amount}")
                 }
             }
 
             is SmsClassification.WalletTxn -> {
-                markParsed(smsId)
+                if (markParsed(smsId, alreadyParsed)) mutated = true
                 if (accountRepository.store(result, message.body, smsId.takeIf { it > 0 })) {
+                    mutated = true
                     activityLogger.info(
                         TAG,
                         "Wallet txn: ${result.entry.institution} ${result.entry.direction} ${result.entry.amount}"
@@ -305,19 +383,22 @@ class SmsScanWorker @AssistedInject constructor(
             }
 
             is SmsClassification.WalletToCash -> {
-                markParsed(smsId)
-                accountRepository.store(result, message.body, smsId.takeIf { it > 0 })
+                if (markParsed(smsId, alreadyParsed)) mutated = true
+                if (accountRepository.store(result, message.body, smsId.takeIf { it > 0 })) {
+                    mutated = true
+                }
             }
 
             // Card POS purchases → persisted so they appear in the Expenses tab.
             is SmsClassification.CardTxn -> {
-                markParsed(smsId)
-                storeCardTransaction(result, message)
+                if (markParsed(smsId, alreadyParsed)) mutated = true
+                if (storeCardTransaction(result, message)) mutated = true
             }
 
             is SmsClassification.Unparsed -> {
                 if (smsTeachingEngine.applyFirstMatch(SmsRecord(smsId, message.address, message.body, message.date))) {
-                    markParsed(smsId)
+                    if (markParsed(smsId, alreadyParsed)) mutated = true
+                    mutated = true
                 }
             }
             is SmsClassification.Noise -> {
@@ -326,13 +407,15 @@ class SmsScanWorker @AssistedInject constructor(
             }
         }
 
-        return null
+        return ProcessOutcome(didMutate = mutated)
     }
 
-    private suspend fun markParsed(smsId: Long) {
-        if (smsId > 0) {
+    private suspend fun markParsed(smsId: Long, alreadyParsed: Boolean): Boolean {
+        if (smsId > 0 && !alreadyParsed) {
             smsRecordDao.updateParsedStatus(smsId, true)
+            return true
         }
+        return false
     }
 
     private suspend fun maybeNotifyLargeDebit(
@@ -352,9 +435,7 @@ class SmsScanWorker @AssistedInject constructor(
         )
     }
 
-    private suspend fun storeCardPayment(payment: ParsedPayment, message: SmsMessage) {
-        // Don't auto-create CreditCard from payment alone - only from bill statements.
-        // The payment will still be recorded and linked when a bill arrives.
+    private suspend fun storeCardPayment(payment: ParsedPayment, message: SmsMessage): Boolean {
         val inserted = cardPaymentDao.insert(
             CardPayment(
                 cardTail = payment.cardTail,
@@ -370,11 +451,12 @@ class SmsScanWorker @AssistedInject constructor(
                 TAG,
                 "Card payment recorded: •••${payment.cardTail} BDT ${payment.amountBdt} USD ${payment.amountUsd}"
             )
+            return true
         }
+        return false
     }
 
-    private suspend fun storeCardTransaction(txn: SmsClassification.CardTxn, message: SmsMessage) {
-        // Don't auto-create CreditCard from POS transaction alone - only from bill statements.
+    private suspend fun storeCardTransaction(txn: SmsClassification.CardTxn, message: SmsMessage): Boolean {
         val inserted = cardTransactionDao.insert(
             CardTransaction(
                 cardTail = txn.cardTail,
@@ -394,7 +476,9 @@ class SmsScanWorker @AssistedInject constructor(
                     txn.merchant
                 } ${txn.amount}"
             )
+            return true
         }
+        return false
     }
 
     private suspend fun storeBill(parsed: ParsedBill, message: SmsMessage): ParsedBill? {
@@ -417,10 +501,6 @@ class SmsScanWorker @AssistedInject constructor(
         }
 
         if (card != null) {
-            // Compare periods in canonical form so format changes ("Aug-2026" vs
-            // "AUG-26") don't create duplicate bills for the same month. Currency is
-            // part of the identity: an EBL card can have a BDT and a USD bill for the
-            // same statement month.
             val normalizedPeriod = BankSmsParser.normalizeBillPeriod(parsed.billPeriod)
             val isDuplicate = billDao.getBillsForCardOnce(card.id).any {
                 BankSmsParser.normalizeBillPeriod(it.billPeriod) == normalizedPeriod &&

@@ -44,16 +44,23 @@ class SmsReader @Inject constructor(
             "ibbl", "ibbplc", "ibb", "dbbl", "aib", "bbksrsl", "pbplc", "16216", "16218", "npsb"
         )
         private const val BATCH_SIZE = 200
-    }
 
-    fun matchesFinancialKeywords(address: String?, body: String): Boolean {
-        val lowerBody = body.lowercase()
-        val lowerSender = (address ?: "").lowercase()
-        return FILTER_KEYWORDS.any { keyword ->
-            val kw = keyword.lowercase()
-            lowerBody.contains(kw) || lowerSender.contains(kw)
+        /**
+         * Lightweight in-memory pre-filter usable from BroadcastReceivers without touching
+         * Room or waking WorkManager for OTPs, spam, or personal messages.
+         */
+        fun looksFinancial(address: String?, body: String): Boolean {
+            val lowerBody = body.lowercase()
+            val lowerSender = (address ?: "").lowercase()
+            return FILTER_KEYWORDS.any { keyword ->
+                val kw = keyword.lowercase()
+                lowerBody.contains(kw) || lowerSender.contains(kw)
+            }
         }
     }
+
+    fun matchesFinancialKeywords(address: String?, body: String): Boolean =
+        looksFinancial(address, body)
 
     fun hasSmsPermission(): Boolean {
         return ContextCompat.checkSelfPermission(

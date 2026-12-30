@@ -1,5 +1,6 @@
 package com.finmagic.data.log
 
+import android.content.Context
 import android.util.Log
 import com.finmagic.data.local.AppDatabase
 import com.finmagic.data.local.dao.ActivityLogDao
@@ -7,11 +8,10 @@ import com.finmagic.data.local.entity.ActivityLog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.util.*
 import javax.inject.Inject
 import javax.inject.Singleton
-import android.content.Context
 
 @Singleton
 class ActivityLogger @Inject constructor(
@@ -20,6 +20,9 @@ class ActivityLogger @Inject constructor(
     private val dao: ActivityLogDao by lazy {
         AppDatabase.getInstance(context).activityLogDao()
     }
+
+    // Reuse one shared scope instead of allocating a new CoroutineScope per log line.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun info(tag: String?, message: String) {
         Log.i(tag ?: "ActivityLogger", message)
@@ -32,11 +35,11 @@ class ActivityLogger @Inject constructor(
     }
 
     private fun insert(level: String, tag: String?, message: String) {
-        CoroutineScope(Dispatchers.IO).launch {
+        scope.launch {
             try {
                 dao.insert(
                     ActivityLog(
-                        timestamp = Date().time,
+                        timestamp = System.currentTimeMillis(),
                         level = level,
                         tag = tag,
                         message = message

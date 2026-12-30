@@ -124,7 +124,12 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             if (preferenceManager.autoUpdateCheckEnabled.first()) {
-                gitHubUpdateChecker.checkForUpdates(manual = false)
+                val now = System.currentTimeMillis()
+                val lastCheck = preferenceManager.lastUpdateCheckAt.first()
+                if (now - lastCheck >= 24L * 60 * 60 * 1000L) {
+                    preferenceManager.setLastUpdateCheckAt(now)
+                    gitHubUpdateChecker.checkForUpdates(manual = false)
+                }
             }
         }
 

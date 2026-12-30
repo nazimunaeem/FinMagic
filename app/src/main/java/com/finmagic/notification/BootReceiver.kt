@@ -3,15 +3,11 @@ package com.finmagic.notification
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
 import com.finmagic.data.local.PreferenceManager
-import com.finmagic.data.sms.SmsScanWorker
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.util.concurrent.TimeUnit
 
 class BootReceiver : BroadcastReceiver() {
 
@@ -22,17 +18,23 @@ class BootReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            SmsScheduler.schedule(context)
-            
-            val entryPoint = EntryPointAccessors.fromApplication(
-                context.applicationContext,
-                BootReceiverEntryPoint::class.java
-            )
-            val preferenceManager = entryPoint.preferenceManager()
-            
-            CoroutineScope(Dispatchers.IO).launch {
-                DueDateReminderScheduler.schedule(context, preferenceManager)
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+
+        SmsScheduler.schedule(context)
+
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        val entryPoint = EntryPointAccessors.fromApplication(
+            appContext,
+            BootReceiverEntryPoint::class.java
+        )
+        val preferenceManager = entryPoint.preferenceManager()
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                DueDateReminderScheduler.schedule(appContext, preferenceManager)
+            } finally {
+                pendingResult.finish()
             }
         }
     }

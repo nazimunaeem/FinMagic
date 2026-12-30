@@ -95,6 +95,9 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
     private val START_OF_MONTH_DAY = intPreferencesKey("start_of_month_day")
     private val USD_TO_BDT_RATE = doublePreferencesKey("usd_to_bdt_rate")
     private val AUTO_INCOME_RULES = stringSetPreferencesKey("auto_income_rules")
+    private val LAST_SMS_SCAN_AT = longPreferencesKey("last_sms_scan_at")
+    private val LAST_SMS_MAINTENANCE_AT = longPreferencesKey("last_sms_maintenance_at")
+    private val LAST_UPDATE_CHECK_AT = longPreferencesKey("last_update_check_at")
 
     val notificationsEnabled: Flow<Boolean> = context.dataStore.data.map { it[NOTIFICATIONS_ENABLED] ?: true }
     val alertRules: Flow<Set<String>> = context.dataStore.data.map {
@@ -102,6 +105,9 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
     }
     val alertTime: Flow<String> = context.dataStore.data.map { it[ALERT_TIME] ?: "09:00" }
     val isFirstScanComplete: Flow<Boolean> = context.dataStore.data.map { it[FIRST_SCAN_COMPLETE] ?: false }
+    val lastSmsScanAt: Flow<Long> = context.dataStore.data.map { it[LAST_SMS_SCAN_AT] ?: 0L }
+    val lastSmsMaintenanceAt: Flow<Long> = context.dataStore.data.map { it[LAST_SMS_MAINTENANCE_AT] ?: 0L }
+    val lastUpdateCheckAt: Flow<Long> = context.dataStore.data.map { it[LAST_UPDATE_CHECK_AT] ?: 0L }
 
     /** Notify on large account debits (plan Phase 5). */
     val largeDebitAlerts: Flow<Boolean> = context.dataStore.data.map { it[LARGE_DEBIT_ALERTS] ?: true }
@@ -153,7 +159,23 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
     }
 
     suspend fun setFirstScanComplete(complete: Boolean) {
-        context.dataStore.edit { it[FIRST_SCAN_COMPLETE] = complete }
+        context.dataStore.edit { prefs ->
+            if (prefs[FIRST_SCAN_COMPLETE] != complete) {
+                prefs[FIRST_SCAN_COMPLETE] = complete
+            }
+        }
+    }
+
+    suspend fun setLastSmsScanAt(timestampMillis: Long) {
+        context.dataStore.edit { it[LAST_SMS_SCAN_AT] = timestampMillis }
+    }
+
+    suspend fun setLastSmsMaintenanceAt(timestampMillis: Long) {
+        context.dataStore.edit { it[LAST_SMS_MAINTENANCE_AT] = timestampMillis }
+    }
+
+    suspend fun setLastUpdateCheckAt(timestampMillis: Long) {
+        context.dataStore.edit { it[LAST_UPDATE_CHECK_AT] = timestampMillis }
     }
 
     suspend fun setLargeDebitAlerts(enabled: Boolean) {
