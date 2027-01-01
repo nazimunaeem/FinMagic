@@ -92,6 +92,9 @@ sealed class SmsClassification {
     /** ATM cash withdrawal → becomes Bank→Cash transfer (Feature C). */
     data class AtmWithdraw(val entry: LedgerEntry) : SmsClassification()
 
+    /** Cash deposit (CRM/CDM) → becomes Cash→Bank transfer. */
+    data class CashDeposit(val entry: LedgerEntry) : SmsClassification()
+
     /** bKash/Nagad/Rocket wallet movement. */
     data class WalletTxn(val entry: LedgerEntry) : SmsClassification()
 

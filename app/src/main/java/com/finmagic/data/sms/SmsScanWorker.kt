@@ -371,6 +371,14 @@ class SmsScanWorker @AssistedInject constructor(
                 }
             }
 
+            is SmsClassification.CashDeposit -> {
+                if (markParsed(smsId, alreadyParsed)) mutated = true
+                if (accountRepository.store(result, message.body, smsId.takeIf { it > 0 })) {
+                    mutated = true
+                    activityLogger.info(TAG, "Cash deposit → ${result.entry.institution}: ${result.entry.amount}")
+                }
+            }
+
             is SmsClassification.WalletTxn -> {
                 if (markParsed(smsId, alreadyParsed)) mutated = true
                 if (accountRepository.store(result, message.body, smsId.takeIf { it > 0 })) {

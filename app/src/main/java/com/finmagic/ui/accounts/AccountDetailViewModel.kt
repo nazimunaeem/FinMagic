@@ -94,7 +94,7 @@ class AccountDetailViewModel @Inject constructor(
         }
     }
 
-    fun addCashEntry(
+    fun addManualEntry(
         direction: String,
         amount: Double,
         counterparty: String?,
@@ -102,7 +102,8 @@ class AccountDetailViewModel @Inject constructor(
         occurredAt: Long = System.currentTimeMillis()
     ) {
         viewModelScope.launch {
-            accountRepository.addManualCashEntry(
+            accountRepository.addManualEntry(
+                accountId = accountId,
                 direction = direction,
                 amount = amount,
                 category = category?.ifBlank { null },
@@ -113,6 +114,16 @@ class AccountDetailViewModel @Inject constructor(
         }
     }
 
+    fun addCashEntry(
+        direction: String,
+        amount: Double,
+        counterparty: String?,
+        category: String? = null,
+        occurredAt: Long = System.currentTimeMillis()
+    ) {
+        addManualEntry(direction, amount, counterparty, category, occurredAt)
+    }
+
     fun addTransfer(
         otherAccountId: Long,
         fromCash: Boolean,
@@ -121,6 +132,18 @@ class AccountDetailViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             accountRepository.addManualTransfer(otherAccountId, fromCash, amount, occurredAt)
+            refreshBalance()
+        }
+    }
+
+    fun addTransferBetweenAccounts(
+        fromAccountId: Long,
+        toAccountId: Long,
+        amount: Double,
+        occurredAt: Long = System.currentTimeMillis()
+    ) {
+        viewModelScope.launch {
+            accountRepository.transferBetweenAccounts(fromAccountId, toAccountId, amount, occurredAt)
             refreshBalance()
         }
     }

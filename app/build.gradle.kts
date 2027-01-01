@@ -30,8 +30,8 @@ android {
         applicationId = "com.finmagic"
         minSdk = 26
         targetSdk = 37
-        versionCode = (project.findProperty("finmagicVersionCode") as String?)?.toIntOrNull() ?: 6
-        versionName = (project.findProperty("finmagicVersionName") as String?) ?: "2.4.0"
+        versionCode = (project.findProperty("finmagicVersionCode") as String?)?.toIntOrNull() ?: 7
+        versionName = (project.findProperty("finmagicVersionName") as String?) ?: "2.5.0"
     }
 
     signingConfigs {

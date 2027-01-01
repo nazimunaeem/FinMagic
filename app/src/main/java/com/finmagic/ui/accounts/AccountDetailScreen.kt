@@ -181,8 +181,11 @@ fun AccountDetailScreen(
             )
         },
         floatingActionButton = {
-            if (account?.kind == Account.KIND_CASH) {
-                FloatingActionButton(onClick = { showEntryDialog = true }) {
+            if (account != null) {
+                FloatingActionButton(
+                    onClick = { showEntryDialog = true },
+                    modifier = Modifier.testTag("account_detail_add_entry_fab")
+                ) {
                     Icon(Icons.Filled.Add, contentDescription = "Add entry")
                 }
             }
@@ -268,14 +271,15 @@ fun AccountDetailScreen(
 
     if (showEntryDialog) {
         CashEntryDialog(
+            accountName = account?.displayName,
             expenseCategories = cashExpenseCategories,
             incomeCategories = cashIncomeCategories,
             onDismiss = { showEntryDialog = false },
             onAddExpense = { amount, note, category, occurredAt ->
-                viewModel.addCashEntry(AccountTransaction.DIRECTION_OUT, amount, note, category, occurredAt)
+                viewModel.addManualEntry(AccountTransaction.DIRECTION_OUT, amount, note, category, occurredAt)
             },
             onAddIncome = { amount, note, category, occurredAt ->
-                viewModel.addCashEntry(AccountTransaction.DIRECTION_IN, amount, note, category, occurredAt)
+                viewModel.addManualEntry(AccountTransaction.DIRECTION_IN, amount, note, category, occurredAt)
             },
             onTransfer = {
                 showEntryDialog = false
@@ -286,6 +290,7 @@ fun AccountDetailScreen(
 
     if (showTransferDialog) {
         TransferDialog(
+            currentAccountName = account?.displayName ?: "Account",
             viewModel = viewModel,
             onDismiss = { showTransferDialog = false }
         )
@@ -446,6 +451,7 @@ fun AccountDetailScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CashEntryDialog(
+    accountName: String? = null,
     expenseCategories: List<String>,
     incomeCategories: List<String>,
     onDismiss: () -> Unit,
@@ -492,7 +498,18 @@ private fun CashEntryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Entry") },
+        title = {
+            Column {
+                Text("Add Entry")
+                if (!accountName.isNullOrBlank()) {
+                    Text(
+                        text = accountName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -651,13 +668,17 @@ private fun CashEntryDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TransferDialog(
+    currentAccountName: String,
     viewModel: AccountDetailViewModel,
     onDismiss: () -> Unit
 ) {
     val accounts = produceAccounts(viewModel)
+    val otherAccounts = remember(accounts, viewModel.accountId) {
+        accounts.filter { it.id != viewModel.accountId }
+    }
     var amountText by remember { mutableStateOf("") }
     var selectedId by remember { mutableStateOf<Long?>(null) }
-    var fromCash by remember { mutableStateOf(true) }
+    var fromCurrent by remember { mutableStateOf(true) }
     var occurredAt by remember { mutableStateOf(System.currentTimeMillis()) }
     var showDatePicker by remember { mutableStateOf(false) }
     val initialUtcMillis = remember(occurredAt) {
@@ -672,7 +693,16 @@ private fun TransferDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Transfer Cash") },
+        title = {
+            Column {
+                Text("Transfer")
+                Text(
+                    text = currentAccountName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -682,7 +712,9 @@ private fun TransferDialog(
                     value = amountText,
                     onValueChange = { amountText = it },
                     label = { Text("Amount") },
-                    singleLine = true
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
@@ -707,20 +739,28 @@ private fun TransferDialog(
                 Text("Direction", style = MaterialTheme.typography.labelMedium)
                 Row {
                     androidx.compose.material3.FilterChip(
-                        selected = fromCash,
-                        onClick = { fromCash = true },
-                        label = { Text("Cash → Account") }
+                        selected = fromCurrent,
+                        onClick = { fromCurrent = true },
+                        label = { Text("Send out") }
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     androidx.compose.material3.FilterChip(
-                        selected = !fromCash,
-                        onClick = { fromCash = false },
-                        label = { Text("Account → Cash") }
+                        selected = !fromCurrent,
+                        onClick = { fromCurrent = false },
+                        label = { Text("Receive in") }
                     )
                 }
-                Text("Account", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = if (fromCurrent) "To account" else "From account",
+                    style = MaterialTheme.typography.labelMedium
+                )
                 LazyColumn(modifier = Modifier.size(width = 280.dp, height = 160.dp)) {
-                    items(accounts.filter { it.kind != Account.KIND_CASH && it.id != viewModel.accountId }) { acct ->
+                    items(otherAccounts, key = { it.id }) { acct ->
+                        val label = if (acct.kind == Account.KIND_CASH || acct.displayName.contains(acct.accountMask)) {
+                            acct.displayName
+                        } else {
+                            "${acct.displayName} •• ${acct.accountMask}"
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -732,7 +772,7 @@ private fun TransferDialog(
                                 selected = selectedId == acct.id,
                                 onClick = { selectedId = acct.id }
                             )
-                            Text("${acct.displayName} •• ${acct.accountMask}", style = MaterialTheme.typography.bodyMedium)
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -742,9 +782,13 @@ private fun TransferDialog(
             TextButton(
                 enabled = amount != null && amount > 0 && selectedId != null,
                 onClick = {
-                    viewModel.addTransfer(selectedId!!, fromCash, amount!!, occurredAt)
+                    val otherId = selectedId!!
+                    val fromId = if (fromCurrent) viewModel.accountId else otherId
+                    val toId = if (fromCurrent) otherId else viewModel.accountId
+                    viewModel.addTransferBetweenAccounts(fromId, toId, amount!!, occurredAt)
                     onDismiss()
-                }
+                },
+                modifier = Modifier.testTag("transfer_confirm_button")
             ) { Text("Transfer") }
         },
         dismissButton = {

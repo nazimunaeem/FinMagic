@@ -19,9 +19,18 @@ object GenericLedgerParser {
         RegexOption.IGNORE_CASE
     )
 
-    /** Shared NexusPay C/B format: "your A/C ***3657 debited (ATM Cash Withdrawal) by Tk20,000.00 on … C/B Tk500.95". */
+    /**
+     * Shared NexusPay C/B format:
+     *  - "your A/C ***3657 debited (ATM Cash Withdrawal) by Tk20,000.00 on … C/B Tk500.95"
+     *  - "your A/C ***3657 credited CRM/CDM Cash Deposit On-Us by Tk40,000.00 on … C/B Tk40,504.82"
+     */
     private val cbLedger = Regex(
-        """A/?C#?\s*([\d*]+)\s+(debited|credited)\s*\(([^)]+)\)\s+by\s+(?:Tk|TK|BDT)\s*([\d,]+(?:\.\d+)?)""",
+        """A/?C#?\s*([\d*]+)\s+(debited|credited)\s*(?:\(([^)]+)\)|([^\r\n(]+?))\s+by\s+(?:Tk|TK|BDT)\s*([\d,]+(?:\.\d+)?)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val cashDepositHint = Regex(
+        """\bCASH\s+DEPOSIT\b|\b(?:CRM|CDM)\s+(?:CASH\s+)?DEPOSIT\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -49,6 +58,7 @@ object GenericLedgerParser {
         val b = body?.uppercase() ?: ""
         return when {
             r.contains("ATM") || b.contains("ATM") -> TxnCategory.ATM
+            cashDepositHint.containsMatchIn(reason) -> TxnCategory.CASH_DEPOSIT
             r.contains("INTEREST") -> TxnCategory.INTEREST
             r.contains("NPSB") || b.contains("NPSB") -> TxnCategory.NPSB
             r.contains("FUND TRANSFER") || r.contains("FUND-TRANSFER") -> TxnCategory.FUND_TRANSFER
@@ -59,22 +69,29 @@ object GenericLedgerParser {
     /**
      * Parses the shared C/B ledger line. [institution] decides which Account owns it.
      * ATM-cash debits surface as [SmsClassification.AtmWithdraw] so they become
-     * Bank→Cash transfers (plan §5); other movements as [SmsClassification.AcctTxn].
+     * Bank→Cash transfers (plan §5); CRM/CDM cash deposit credits surface as
+     * [SmsClassification.CashDeposit] so they become Cash→Bank transfers; other
+     * movements surface as [SmsClassification.AcctTxn].
      * Returns null when the body doesn't match.
      */
     fun parseCbStyle(body: String, institution: String, smsTime: Long): SmsClassification? {
         val m = cbLedger.find(body) ?: return null
         val mask = m.groupValues[1]
         val isDebit = m.groupValues[2].equals("debited", ignoreCase = true)
-        val amount = LedgerText.parseAmount(m.groupValues[4]) ?: return null
+        val rawCategory = m.groupValues[3].ifBlank { m.groupValues[4] }.trim()
+        if (rawCategory.isBlank()) return null
+        val amount = LedgerText.parseAmount(m.groupValues[5]) ?: return null
         if (amount <= 0.0) return null
-        
-        val rawCategory = m.groupValues[3]
+
         var category = categoryFor(rawCategory, body)
-        
+
         // Flag generic non-NPSB credits as "Credit"; keep recognized kinds
-        // (e.g. Interest Credit) intact.
-        if (!isDebit && category != TxnCategory.NPSB && category != TxnCategory.INTEREST) {
+        // (e.g. Interest Credit, Cash Deposit) intact.
+        if (!isDebit &&
+            category != TxnCategory.NPSB &&
+            category != TxnCategory.INTEREST &&
+            category != TxnCategory.CASH_DEPOSIT
+        ) {
             category = TxnCategory.CREDIT
         }
 
@@ -87,12 +104,12 @@ object GenericLedgerParser {
             balanceAfter = LedgerText.parseBalance(body),
             occurredAt = LedgerText.parseOccurredAt(body) ?: smsTime,
             category = category,
-            counterparty = if (category == TxnCategory.NPSB) "NPSB" else rawCategory.trim()
+            counterparty = if (category == TxnCategory.NPSB) "NPSB" else rawCategory
         )
-        return if (isDebit && entry.category == TxnCategory.ATM) {
-            SmsClassification.AtmWithdraw(entry)
-        } else {
-            SmsClassification.AcctTxn(entry)
+        return when {
+            isDebit && entry.category == TxnCategory.ATM -> SmsClassification.AtmWithdraw(entry)
+            !isDebit && entry.category == TxnCategory.CASH_DEPOSIT -> SmsClassification.CashDeposit(entry)
+            else -> SmsClassification.AcctTxn(entry)
         }
     }
 

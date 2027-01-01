@@ -283,6 +283,7 @@ class AccountRepository @Inject constructor(
         smsRecordId: Long?
     ): Boolean = when (classification) {
         is SmsClassification.AtmWithdraw -> storeAtmWithdraw(classification.entry, smsBody, smsRecordId) != null
+        is SmsClassification.CashDeposit -> storeCashDeposit(classification.entry, smsBody, smsRecordId) != null
         is SmsClassification.WalletToCash -> storeTransferPair(classification.from, classification.to, smsBody, smsRecordId) != null
         is SmsClassification.AcctTxn -> storeSingle(classification.entry, smsBody, smsRecordId)
         is SmsClassification.WalletTxn -> storeSingle(classification.entry, smsBody, smsRecordId)
@@ -429,6 +430,27 @@ class AccountRepository @Inject constructor(
         }
     }
 
+    /** Cash deposit (CRM/CDM) → OUT on Cash + IN on the bank + Transfer row. */
+    suspend fun storeCashDeposit(entry: LedgerEntry, smsBody: String, smsRecordId: Long?): Long? {
+        if (txnDao.existsBySmsBody(smsBody)) return null
+        val bank = resolveAccount(entry) ?: return null
+        val cash = ensureCashAccount()
+        return database.withTransaction {
+            val transferId = transferDao.insert(
+                Transfer(
+                    fromAccountId = cash.id,
+                    toAccountId = bank.id,
+                    amount = entry.amount,
+                    occurredAt = entry.occurredAt ?: System.currentTimeMillis()
+                )
+            )
+            checkAndInsertGapAdjustment(bank.id, entry)
+            val bankTxnId = txnDao.insert(entry.toEntity(bank.id, smsRecordId, smsBody, transferId))
+            txnDao.insert(cashOutEntry(entry, cash.id, "Cash deposit to ${bank.displayName}", transferId))
+            bankTxnId
+        }
+    }
+
     /** Generic two-account movement (bank→wallet funding, wallet→cash out). */
     suspend fun storeTransferPair(
         from: LedgerEntry,
@@ -479,6 +501,23 @@ class AccountRepository @Inject constructor(
         smsBody = null
     )
 
+    private fun cashOutEntry(
+        source: LedgerEntry,
+        cashAccountId: Long,
+        counterparty: String,
+        transferId: Long
+    ) = AccountTransaction(
+        accountId = cashAccountId,
+        direction = AccountTransaction.DIRECTION_OUT,
+        amount = source.amount,
+        occurredAt = source.occurredAt ?: System.currentTimeMillis(),
+        category = com.finmagic.data.sms.parsers.TxnCategory.FUND_TRANSFER,
+        counterparty = counterparty,
+        smsRecordId = null,
+        transferId = transferId,
+        smsBody = null
+    )
+
     private fun LedgerEntry.toEntity(
         accountId: Long,
         smsRecordId: Long?,
@@ -520,8 +559,9 @@ class AccountRepository @Inject constructor(
         }
     }
 
-    /** Manual cash expense/income row (plan §5). */
-    suspend fun addManualCashEntry(
+    /** Manual expense/income row for any account. */
+    suspend fun addManualEntry(
+        accountId: Long,
         direction: String,
         amount: Double,
         category: String?,
@@ -529,7 +569,7 @@ class AccountRepository @Inject constructor(
         occurredAt: Long
     ): Boolean {
         if (amount <= 0.0) return false
-        val cash = ensureCashAccount()
+        accountDao.findByIdOnce(accountId) ?: return false
         val initialOverride = if (direction == AccountTransaction.DIRECTION_IN) {
             AccountTransaction.EXPENSE_INCLUDED
         } else {
@@ -538,7 +578,7 @@ class AccountRepository @Inject constructor(
         database.withTransaction {
             txnDao.insert(
                 AccountTransaction(
-                    accountId = cash.id,
+                    accountId = accountId,
                     direction = direction,
                     amount = amount,
                     occurredAt = occurredAt,
@@ -550,6 +590,25 @@ class AccountRepository @Inject constructor(
             )
         }
         return true
+    }
+
+    /** Manual cash expense/income row (plan §5). */
+    suspend fun addManualCashEntry(
+        direction: String,
+        amount: Double,
+        category: String?,
+        counterparty: String?,
+        occurredAt: Long
+    ): Boolean {
+        val cash = ensureCashAccount()
+        return addManualEntry(
+            accountId = cash.id,
+            direction = direction,
+            amount = amount,
+            category = category,
+            counterparty = counterparty,
+            occurredAt = occurredAt
+        )
     }
 
     /** Manual transfer between Cash and another account (plan §5). */
@@ -1205,23 +1264,38 @@ class AccountRepository @Inject constructor(
      * in the target account to a new 'debit' transaction in Cash.
      */
     suspend fun linkCashToExistingCredit(targetTxnId: Long, amount: Double): Boolean {
-        val creditTxn = txnDao.findByIdOnce(targetTxnId) ?: return false
         val cash = ensureCashAccount()
+        return linkTransferToExistingCredit(cash.id, targetTxnId, amount)
+    }
+
+    /**
+     * Completes a transfer from any source account by linking an existing 'credit' transaction
+     * in the target account to a new 'debit' transaction in the source account.
+     */
+    suspend fun linkTransferToExistingCredit(
+        fromAccountId: Long,
+        targetTxnId: Long,
+        amount: Double
+    ): Boolean {
+        if (amount <= 0.0) return false
+        val creditTxn = txnDao.findByIdOnce(targetTxnId) ?: return false
+        if (creditTxn.accountId == fromAccountId) return false
+        accountDao.findByIdOnce(fromAccountId) ?: return false
         database.withTransaction {
             val transferId = transferDao.insert(
                 Transfer(
-                    fromAccountId = cash.id,
+                    fromAccountId = fromAccountId,
                     toAccountId = creditTxn.accountId,
                     amount = amount,
                     occurredAt = creditTxn.occurredAt
                 )
             )
-            // Update the existing bank 'IN' transaction to point to this transfer
+            // Update the existing target 'IN' transaction to point to this transfer
             txnDao.updateTransferId(targetTxnId, transferId)
-            // Insert the mirror 'OUT' transaction in Cash
+            // Insert the mirror 'OUT' transaction in the source account
             txnDao.insert(
                 AccountTransaction(
-                    accountId = cash.id,
+                    accountId = fromAccountId,
                     direction = AccountTransaction.DIRECTION_OUT,
                     amount = amount,
                     occurredAt = creditTxn.occurredAt,

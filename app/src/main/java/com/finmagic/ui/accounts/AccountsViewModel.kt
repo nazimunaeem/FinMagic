@@ -396,6 +396,65 @@ class AccountsViewModel @Inject constructor(
         }
     }
 
+    fun addAccountTransfer(
+        fromAccountId: Long,
+        targetAccountId: Long,
+        amount: Double,
+        existingCreditId: Long?,
+        occurredAt: Long = System.currentTimeMillis()
+    ) {
+        viewModelScope.launch {
+            if (existingCreditId != null) {
+                accountRepository.linkTransferToExistingCredit(fromAccountId, existingCreditId, amount)
+            } else {
+                accountRepository.transferBetweenAccounts(
+                    fromAccountId = fromAccountId,
+                    toAccountId = targetAccountId,
+                    amount = amount,
+                    occurredAt = occurredAt
+                )
+            }
+        }
+    }
+
+    fun addManualExpense(
+        accountId: Long,
+        amount: Double,
+        note: String?,
+        category: String? = null,
+        occurredAt: Long = System.currentTimeMillis()
+    ) {
+        viewModelScope.launch {
+            accountRepository.addManualEntry(
+                accountId = accountId,
+                direction = AccountTransaction.DIRECTION_OUT,
+                amount = amount,
+                category = category?.ifBlank { null } ?: "Manual",
+                counterparty = note,
+                occurredAt = occurredAt
+            )
+        }
+    }
+
+    fun addManualIncome(
+        accountId: Long,
+        amount: Double,
+        note: String?,
+        category: String? = null,
+        occurredAt: Long = System.currentTimeMillis()
+    ) {
+        viewModelScope.launch {
+            accountRepository.addManualEntry(
+                accountId = accountId,
+                direction = AccountTransaction.DIRECTION_IN,
+                amount = amount,
+                category = category?.ifBlank { null } ?: "Manual",
+                counterparty = note,
+                occurredAt = occurredAt
+            )
+        }
+    }
+
     fun addCashExpense(
         amount: Double,
         note: String?,

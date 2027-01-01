@@ -1,3 +1,12 @@
+## What's New in v2.5.0
+
+- **Manual Entries for All Accounts:**
+  - Enabled manual Expense, Income, and Transfer entries (with the calculator keypad) for every account, not just Cash.
+  - Added an Account selector to the main Add Entry dialog (defaulting to Cash) and flexible From/To account selection for transfers, including linking matching SMS credits from any source account.
+  - Enabled the Add Entry button and account-scoped Transfer dialog directly inside every account's detail screen.
+
+---
+
 ## What's New in v2.4.0
 
 - **Major Battery Efficiency Improvements:**

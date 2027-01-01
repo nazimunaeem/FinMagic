@@ -88,6 +88,7 @@ object ArchivedAccountSmsMatcher {
         return when (result) {
             is SmsClassification.AcctTxn -> entryMatchesAccount(result.entry, account)
             is SmsClassification.AtmWithdraw -> entryMatchesAccount(result.entry, account)
+            is SmsClassification.CashDeposit -> entryMatchesAccount(result.entry, account)
             is SmsClassification.WalletTxn -> entryMatchesAccount(result.entry, account)
             is SmsClassification.WalletToCash -> entryMatchesAccount(result.from, account)
             is SmsClassification.BillStatement,

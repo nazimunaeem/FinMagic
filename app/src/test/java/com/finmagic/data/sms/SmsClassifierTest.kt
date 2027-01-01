@@ -189,6 +189,24 @@ class SmsClassifierTest {
     }
 
     @Test
+    fun nexusPayCbStyle_crmCashDeposit_becomesCashToBankTransfer() {
+        val result = classify(
+            "16216",
+            "Dear Sir, your A/C ***3657 credited CRM/CDM Cash Deposit On-Us by Tk40,000.00 on 28-12-2026 04:49:16 PM C/B Tk40,504.82. NexusPay https://bit.ly/nexuspay"
+        )
+        assertTrue(result is SmsClassification.CashDeposit)
+        val entry = (result as SmsClassification.CashDeposit).entry
+        assertEquals(com.finmagic.data.sms.parsers.Institutions.DBBL, entry.institution)
+        assertEquals("***3657", entry.accountMask)
+        assertEquals(LedgerDirection.IN, entry.direction)
+        assertEquals(TxnCategory.CASH_DEPOSIT, entry.category)
+        assertEquals(40000.00, entry.amount, 0.01)
+        assertEquals(40504.82, entry.balanceAfter!!, 0.01)
+        assertEquals("CRM/CDM Cash Deposit On-Us", entry.counterparty)
+        assertNotNull(entry.occurredAt)
+    }
+
+    @Test
     fun nexusPayCbStyle_interestCredit() {
         val result = classify(
             "16216",

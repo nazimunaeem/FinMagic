@@ -803,6 +803,13 @@ internal fun AddEntryDialog(
     }
     val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
 
+    // Default to Cash if present, otherwise the first available account.
+    val defaultAccountId = remember(summaries) {
+        summaries.firstOrNull { it.account.kind == Account.KIND_CASH }?.account?.id
+            ?: summaries.firstOrNull()?.account?.id
+    }
+    var selectedAccountId by remember { mutableStateOf(defaultAccountId) }
+
     // For Transfer
     var targetAccountId by remember { mutableStateOf<Long?>(null) }
     var creditItems by remember { mutableStateOf<List<AccountTransaction>>(emptyList()) }
@@ -811,20 +818,40 @@ internal fun AddEntryDialog(
     var postedCount by remember { mutableIntStateOf(0) }
     var lastPostedMessage by remember { mutableStateOf<String?>(null) }
 
-    val canSubmit = amount > 0 && (mode != "TRANSFER" || targetAccountId != null)
+    LaunchedEffect(summaries) {
+        val validIds = summaries.map { it.account.id }.toSet()
+        if (selectedAccountId == null || selectedAccountId !in validIds) {
+            selectedAccountId = defaultAccountId
+        }
+        if (targetAccountId != null && (targetAccountId !in validIds || targetAccountId == selectedAccountId)) {
+            targetAccountId = null
+        }
+    }
+
+    val selectedAccountName = remember(summaries, selectedAccountId) {
+        summaries.firstOrNull { it.account.id == selectedAccountId }?.account?.displayName ?: "Account"
+    }
+    val transferTargets = remember(summaries, selectedAccountId) {
+        summaries.filter { it.account.id != selectedAccountId }
+    }
+
+    val canSubmit = amount > 0 &&
+        selectedAccountId != null &&
+        (mode != "TRANSFER" || (targetAccountId != null && targetAccountId != selectedAccountId))
 
     fun submitCurrentEntry() {
         val enteredAmount = amount
         val enteredNote = note.ifBlank { null }
         val enteredCategory = category
         val enteredDate = occurredAt
+        val fromId = selectedAccountId ?: return
         val enteredTargetId = targetAccountId
         val enteredCreditId = selectedCreditId
         when (mode) {
-            "EXPENSE" -> viewModel.addCashExpense(enteredAmount, enteredNote, enteredCategory, enteredDate)
-            "INCOME" -> viewModel.addCashIncome(enteredAmount, enteredNote, enteredCategory, enteredDate)
-            "TRANSFER" -> if (enteredTargetId != null) {
-                viewModel.addManualTransfer(enteredTargetId, enteredAmount, enteredCreditId, enteredDate)
+            "EXPENSE" -> viewModel.addManualExpense(fromId, enteredAmount, enteredNote, enteredCategory, enteredDate)
+            "INCOME" -> viewModel.addManualIncome(fromId, enteredAmount, enteredNote, enteredCategory, enteredDate)
+            "TRANSFER" -> if (enteredTargetId != null && enteredTargetId != fromId) {
+                viewModel.addAccountTransfer(fromId, enteredTargetId, enteredAmount, enteredCreditId, enteredDate)
             }
         }
     }
@@ -894,6 +921,27 @@ internal fun AddEntryDialog(
                     ) { Text("Transfer") }
                 }
 
+                // Account Selector (all accounts; defaults to Cash)
+                Text(
+                    text = if (mode == "TRANSFER") "From Account" else "Account",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(summaries, key = { it.account.id }) { summary ->
+                        FilterChip(
+                            selected = selectedAccountId == summary.account.id,
+                            onClick = {
+                                selectedAccountId = summary.account.id
+                                if (targetAccountId == summary.account.id) {
+                                    targetAccountId = null
+                                }
+                            },
+                            label = { Text(summary.account.displayName) },
+                            modifier = Modifier.testTag("add_entry_account_chip_${summary.account.id}")
+                        )
+                    }
+                }
+
                 CashT9CalculatorInput(
                     expression = amountExpr,
                     onExpressionChange = { amountExpr = it },
@@ -934,13 +982,14 @@ internal fun AddEntryDialog(
                 }
 
                 if (mode == "TRANSFER") {
-                    Text("Transfer Cash to:", style = MaterialTheme.typography.labelMedium)
+                    Text("To Account", style = MaterialTheme.typography.labelMedium)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(summaries.filter { it.account.kind != Account.KIND_CASH }) { summary ->
+                        items(transferTargets, key = { it.account.id }) { summary ->
                             FilterChip(
                                 selected = targetAccountId == summary.account.id,
                                 onClick = { targetAccountId = summary.account.id },
-                                label = { Text(summary.account.displayName) }
+                                label = { Text(summary.account.displayName) },
+                                modifier = Modifier.testTag("add_entry_target_chip_${summary.account.id}")
                             )
                         }
                     }
@@ -983,9 +1032,14 @@ internal fun AddEntryDialog(
                             else -> "Transfer"
                         }
                         val savedAmount = amount
+                        val acctLabel = selectedAccountName
                         submitCurrentEntry()
                         postedCount += 1
-                        lastPostedMessage = "$label ৳${String.format(Locale.US, "%,.0f", savedAmount)} posted"
+                        lastPostedMessage = if (mode == "TRANSFER") {
+                            "$label ৳${String.format(Locale.US, "%,.0f", savedAmount)} posted"
+                        } else {
+                            "$label ৳${String.format(Locale.US, "%,.0f", savedAmount)} posted ($acctLabel)"
+                        }
                         amountExpr = ""
                         note = ""
                         selectedCreditId = null
